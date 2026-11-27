@@ -11,6 +11,7 @@
 import React from 'react';
 import { Ic } from '../views/smart.jsx';
 import { SiteNavbar, SiteFooter } from '../components/Navbar.jsx';
+import { isLocalFSSupported } from '../storage/localfs.js';
 
 const FEATURES=[
   ['🧱','Block editor','Headings, to-dos, toggles, callouts, quotes, code, images and files — type / for everything.'],
@@ -23,9 +24,13 @@ const FEATURES=[
   ['⚡','Installable & offline','A PWA you can install on desktop or phone; local workspaces work fully offline.'],
 ];
 const CHIPS=['Guided setup','Templates','GitHub template repos','Offline spell-check',
-  'Instant search','.docx import','Word counts','Keyboard shortcuts'];
+  'Instant search','Word · Excel · PowerPoint','Word counts','Keyboard shortcuts'];
 
-export default function WelcomePage({onGetStarted,onDemo,onDocs,onAbout,onSelfHost,onPlugins,theme,onToggleTheme,accent,onAccent}){
+export default function WelcomePage({onGetStarted,onDemo,onOpenFolder,onDocs,onAbout,onSelfHost,onPlugins,theme,onToggleTheme,accent,onAccent}){
+  // "Open folder" needs the File System Access API — hidden where it's absent
+  // (Firefox/Safari), the same rule the connect wizard uses for local folders.
+  // One flag for both render sites (the button and the hint) so they can't drift.
+  const showOpen=isLocalFSSupported()&&!!onOpenFolder;
   return <div className="home-screen welcome-page has-fixed-foot">
     <div className="home-aurora" aria-hidden="true">
       <span className="orb o1"/><span className="orb o2"/><span className="orb o3"/><span className="orb o4"/>
@@ -58,9 +63,15 @@ export default function WelcomePage({onGetStarted,onDemo,onDocs,onAbout,onSelfHo
           <button type="button" className="btn-demo-ghost" onClick={onDemo}>
             <Ic n="play" style={{width:15,height:15}}/> Try the demo
           </button>
+          {showOpen&&
+            <button type="button" className="btn-demo-ghost" onClick={onOpenFolder}
+              title="Open an existing workspace folder from this computer">
+              <Ic n="folder" style={{width:15,height:15}}/> Open folder
+            </button>}
         </div>
         <div className="wl-hint home-rise" style={{animationDelay:'200ms'}}>
           The demo runs right here in your browser — no sign-up, nothing saved until you keep it.
+          {showOpen&&<> Already have a workspace folder? <b>Open folder</b> to reconnect it.</>}
         </div>
       </section>
 

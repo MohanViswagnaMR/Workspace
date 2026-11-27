@@ -65,6 +65,33 @@ offered only in their layout's creation menus.
 | --- | --- | --- |
 | `pages:read` | See the id, title and kind of every live page in the workspace | `api.listPages()` → `[{ id, title, kind }]` |
 | `pages:navigate` | Navigate the user to another page | `api.openPage(id)` |
+| `files:read` | Read the bytes of the binary document attached to **this** page | `api.readFile()` → `Promise<ArrayBuffer>` |
+| `files:write` | Overwrite the binary document attached to **this** page | `api.writeFile(bytes)` → `Promise` |
+
+These two are how a plugin edits a **binary** document. Some formats — the
+Office ones, for instance — can't be a `file` page, because a `file` page's
+content is a text string written straight back to disk, which would corrupt
+them. Instead the document is stored byte-for-byte in the workspace's
+`Upload/` folder and the page holds a JSON pointer to it in its own `data`:
+
+```json
+{ "localName": "1738…_report.docx", "name": "report.docx", "ext": "docx", "size": 41234 }
+```
+
+Both calls **take no path argument** — they are bound to the page being
+rendered, so a plugin cannot name another page's file. `readFile()` rejects
+when the attachment is missing; `writeFile(bytes)` accepts an `ArrayBuffer`,
+`Uint8Array` or `Blob` and replaces the stored file in place, keeping its
+name so the page's pointer stays valid.
+
+The built-in **Office Viewer** (`office-viewer`) is the reference
+implementation — see `src/views/officepage.jsx`. It is also the reference for
+how to write a binary format back **without losing data**: it copies every
+part of the original ZIP package except the one it edits, re-emits body
+elements it cannot model as their exact original XML, and clones the original
+formatting properties onto the elements it does rebuild. A plugin that
+regenerates a document from scratch will quietly destroy whatever it does not
+understand, so don't.
 
 **No permission needed** for:
 

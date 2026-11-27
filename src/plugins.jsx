@@ -32,6 +32,8 @@ import { PLUGIN_TYPES, SUPPORTED_PLUGIN_TYPES } from './services/plugin.js';
 // the REAL source of the IDE-style editor — bundled as text so the built-in
 // 'coder-page' plugin can never drift from src/views/coderpage.jsx
 import coderPageSrc from './views/coderpage.jsx?raw';
+// same trick for the Office viewer — one source of truth per built-in plugin
+import officePageSrc from './views/officepage.jsx?raw';
 
 /* ------------------------------------------------------ contract version -- */
 /* The plugin API contract is APPEND-ONLY: fields are added, never removed or
@@ -63,6 +65,8 @@ const PLUGIN_LAYOUTS = ['home', 'code', 'all'];
 export const PERMISSIONS = {
   'pages:read':     { label: 'See your pages',  desc: 'List the titles of pages in this workspace (api.listPages)' },
   'pages:navigate': { label: 'Open pages',      desc: 'Navigate you to another page (api.openPage)' },
+  'files:read':     { label: 'Read this page’s attached file', desc: 'Read the bytes of the document attached to THIS page — never any other file (api.readFile)' },
+  'files:write':    { label: 'Save changes to this page’s attached file', desc: 'Overwrite the document attached to THIS page — never any other file (api.writeFile)' },
 };
 
 /* Per-plugin grants live in localStorage as {perm: bool}. Default: everything
@@ -160,7 +164,7 @@ export async function discoverPlugins(activeWorkspace) {
     else if (activeWorkspace?.type === 'gdrive') raw = await readDrivePlugins(activeWorkspace.folderId || activeWorkspace.id);
   } catch (_) { raw = []; }
   const list = await Promise.all(raw.map(buildPluginEntry));
-  for (const b of [SAMPLE_PLUGIN, CODER_PLUGIN, SAMPLE_THEME]) {
+  for (const b of [SAMPLE_PLUGIN, CODER_PLUGIN, OFFICE_PLUGIN, SAMPLE_THEME]) {
     if (list.some(p => p.id === b.id)) continue;
     list.push({ ...await buildPluginEntry(b), builtin: true });
   }
@@ -465,10 +469,18 @@ export function PluginHost({ node, plugin, update, api, layout, devMode }) {
     : () => { throw new Error(declared.includes(perm)
         ? `Permission "${perm}" was revoked — re-enable it in Settings → Plugins.`
         : `Permission "${perm}" is not declared in this plugin's manifest.json.`); };
+  /* readFile is bound to THIS node and takes no arguments, so a plugin cannot
+     name another page's file — the closure, not trust, is the boundary. */
   const gatedApi = {
     theme: api?.theme,
     listPages: gate('pages:read', api?.listPages || (() => [])),
     openPage: gate('pages:navigate', api?.openPage || (() => {})),
+    readFile: gate('files:read', () => api?.readAttachment
+      ? api.readAttachment(node)
+      : Promise.reject(new Error('This app version cannot read attached files.'))),
+    writeFile: gate('files:write', bytes => api?.writeAttachment
+      ? api.writeAttachment(node, bytes)
+      : Promise.reject(new Error('This app version cannot save attached files.'))),
   };
 
   const Comp = compiled.Comp;
@@ -606,6 +618,35 @@ export const CODER_PLUGIN = {
   files: {
     'manifest.json': CODER_MANIFEST,
     'page.jsx': coderPageSrc,
+  },
+};
+
+/* Built-in OFFICE VIEWER (all layouts) — its page.jsx is the real
+   src/views/officepage.jsx, imported ?raw above. It renders .docx / .xlsx /
+   .pptx pages created by Import, reading the document's bytes out of the
+   workspace's Upload/ folder via the "files:read" permission.
+
+   NOT a file handler: `handles` is only consulted for 'file' pages, which
+   hold TEXT written straight back to disk — that would corrupt a ZIP-based
+   Office format. Import binds these pages to this plugin by id instead, and
+   the original bytes are never rewritten. */
+const OFFICE_MANIFEST = `{
+  "id": "office-viewer",
+  "name": "Office Viewer",
+  "version": "1.0.0",
+  "type": "page",
+  "layout": "all",
+  "entry": "page.jsx",
+  "icon": "📘",
+  "description": "Edits Word documents (.docx) on a page-style canvas, and reads Excel and PowerPoint files. Saves back to the real file.",
+  "permissions": ["files:read", "files:write"]
+}`;
+
+export const OFFICE_PLUGIN = {
+  id: 'office-viewer',
+  files: {
+    'manifest.json': OFFICE_MANIFEST,
+    'page.jsx': officePageSrc,
   },
 };
 

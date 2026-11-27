@@ -20,7 +20,7 @@ import { transform } from 'sucrase';
 const SUPPORTED_TYPES = ['page', 'theme'];
 const PLANNED_TYPES = ['layout', 'icons', 'syntax', 'components'];
 const PLUGIN_LAYOUTS = ['home', 'code', 'all'];
-const PERMISSIONS = ['pages:read', 'pages:navigate'];
+const PERMISSIONS = ['pages:read', 'pages:navigate', 'files:read', 'files:write'];
 const SUPPORTED_API_VERSIONS = [1];
 const FILE_RE = /\.(json|jsx?|css|md)$/i;
 const MAX_FILE = 512 * 1024;

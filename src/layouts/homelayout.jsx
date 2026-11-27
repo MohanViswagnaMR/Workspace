@@ -175,7 +175,7 @@ function Sidebar({open,nodes,favorites,currentId,expanded,toggleExp,openPage,add
   trashNode,archiveNode,onDrop,addTop,addFolder,setModal,workspaces,activeWorkspaceId,
   onSwitchWorkspace,onCreateWorkspace,onDeleteWorkspace,onReconnectLocal,
   toggleFav,duplicate,exportPage,renameNode,onGoHome,toggleSidebar,addNamedPage,
-  layout,setLayout,devMode}){
+  layout,setLayout,devMode,projects,onAddProject,onRemoveProject}){
   // one O(n) pass instead of an O(n) filter per tree item — the sidebar
   // re-renders on every store change, so this is hot
   const childrenMap=React.useMemo(()=>{
@@ -189,6 +189,13 @@ function Sidebar({open,nodes,favorites,currentId,expanded,toggleExp,openPage,add
     return m;
   },[nodes]);
   const roots=childrenMap['']||[];
+  // top-level pages grouped per project ('' = the main folder) — memoized for
+  // the same reason childrenMap is: the sidebar re-renders on every store change
+  const rootsByProject=React.useMemo(()=>{
+    const m={};
+    roots.forEach(n=>{const k=n.projectId||'';(m[k]||(m[k]=[])).push(n);});
+    return m;
+  },[roots]);
   const favNodes=favorites.map(id=>nodes[id]).filter(n=>n&&!n.trashed&&!n.archived);
   const [wsPop,setWsPop]=React.useState(null);
   const activeWs=(workspaces||[]).find(w=>w.id===activeWorkspaceId)||{id:'',name:'Workspace',type:'local'};
@@ -258,20 +265,51 @@ function Sidebar({open,nodes,favorites,currentId,expanded,toggleExp,openPage,add
         </div>
       </>}
 
-      <div className="sec-title"><span>Pages</span>
-        <button title="Add a folder" onClick={()=>addFolder(null)}><Ic n="folder-plus"/></button>
-        <button title="Add a page — the name decides the kind: hello.py, notes.md, or a plain name"
-          onClick={()=>addNamedPage(null)}><Ic n="plus"/></button>
-      </div>
-      <div className="nav">
-        {roots.map(n=>
-          <TreeItem key={n.id} node={n} childrenMap={childrenMap} depth={0} currentId={currentId}
-            expanded={expanded} toggleExp={toggleExp} openPage={openPage}
-            addChild={addChild} addFolder={addFolder} trashNode={trashNode} archiveNode={archiveNode} onDrop={onDrop}
-            setModal={setModal} favorites={favorites} toggleFav={toggleFav}
-            duplicate={duplicate} exportPage={exportPage} renameNode={renameNode}/>)}
-        {roots.length===0&&<div className="tree-empty">No pages yet</div>}
-      </div>
+      {/* Projects (multi-root). The MAIN folder is project #0 (its nodes carry
+          no projectId); attached folders follow, each its own removable section.
+          With no attached projects this collapses to the original single list. */}
+      {(()=>{
+        const projList=(projects&&projects.length)?projects:[{id:activeWs.id,name:activeWs.name,main:true}];
+        const multi=projList.length>1;
+        const section=(proj,i)=>{
+          const isMain=i===0;
+          const pid=isMain?undefined:proj.id;
+          const secRoots=rootsByProject[isMain?'':proj.id]||[];
+          return <React.Fragment key={proj.id||'main'}>
+            <div className={cx('sec-title',!isMain&&'proj')}>
+              <span title={proj.name}>{isMain?(multi?(proj.name||'Pages'):'Pages'):proj.name}</span>
+              {proj.error&&<span className="proj-warn"
+                title="Couldn’t open this project’s folder — reopen the workspace to grant access">⚠</span>}
+              {/* an error'd project's folder can't be written — a page added to
+                  it would never be saved, so no add buttons there */}
+              {!proj.error&&<>
+                <button title="Add a folder" onClick={()=>addFolder(null,pid)}><Ic n="folder-plus"/></button>
+                <button title="Add a page — the name decides the kind: hello.py, notes.md, or a plain name"
+                  onClick={()=>addNamedPage(null,pid)}><Ic n="plus"/></button>
+              </>}
+              {!isMain&&<button title="Remove this project from the workspace (files are kept)"
+                onClick={()=>onRemoveProject&&onRemoveProject(proj.id)}><Ic n="x"/></button>}
+            </div>
+            <div className="nav">
+              {secRoots.map(n=>
+                <TreeItem key={n.id} node={n} childrenMap={childrenMap} depth={0} currentId={currentId}
+                  expanded={expanded} toggleExp={toggleExp} openPage={openPage}
+                  addChild={addChild} addFolder={addFolder} trashNode={trashNode} archiveNode={archiveNode} onDrop={onDrop}
+                  setModal={setModal} favorites={favorites} toggleFav={toggleFav}
+                  duplicate={duplicate} exportPage={exportPage} renameNode={renameNode}/>)}
+              {secRoots.length===0&&<div className="tree-empty">{isMain?'No pages yet':'Empty project'}</div>}
+            </div>
+          </React.Fragment>;
+        };
+        return <>
+          {projList.map(section)}
+          {onAddProject&&activeWs.type==='local'&&<div className="tree-item add-project" onClick={onAddProject}
+            title="Add another folder to this workspace as a project">
+            <span className="tree-emoji"><Ic n="folder-plus"/></span>
+            <span className="tree-label">Add project</span>
+          </div>}
+        </>;
+      })()}
 
     </div>
     <div className="sidebar-foot">
@@ -1147,7 +1185,8 @@ export default function HomeLayout({nodes,favorites,currentId,node,expanded,togg
   activeWorkspace,switchWorkspace,deleteWorkspace,goHome,setModal,sidebarOpen,setSidebarOpen,
   layout,setLayout,devMode,pageBgUrl,saveState,scopedUploads,deleteUpload,uploadFile,
   downloadPage,updateNode,commitRename,pendingRename,pendingIsCreate,clearPendingRename,
-  createFromTemplate,renderPageEditor}){
+  createFromTemplate,renderPageEditor,
+  projects,onAddProject,onRemoveProject}){
   const isDashboard=currentId===DASH_ID;
   const isStoragePage=currentId===STORAGE_ID;
   const isTrashPage=currentId===TRASH_ID;
@@ -1177,7 +1216,8 @@ export default function HomeLayout({nodes,favorites,currentId,node,expanded,togg
       toggleFav={toggleFav} duplicate={duplicate} exportPage={exportPage}
       renameNode={renameNode} onGoHome={goHome}
       toggleSidebar={()=>setSidebarOpen(o=>!o)}
-      addNamedPage={addNamedPage} layout={layout} setLayout={setLayout} devMode={devMode}/>
+      addNamedPage={addNamedPage} layout={layout} setLayout={setLayout} devMode={devMode}
+      projects={projects} onAddProject={onAddProject} onRemoveProject={onRemoveProject}/>
 
     <div className={cx('main',pageBgUrl&&'has-page-bg')}
       style={pageBgUrl?{'--page-bg':`url("${pageBgUrl}")`}:undefined}>

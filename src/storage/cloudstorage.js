@@ -314,13 +314,21 @@ async function _reconcileDriveUploads(token, rootId, wantedUploads, cache) {
   for (const f of files) if (f.mimeType !== FOLDER_MIME && !wanted.has(f.name)) await _deleteFile(token, f.id);
 }
 
-/* Write one uploaded file into the Drive Upload/ folder. Returns its name. */
-export async function writeDriveUpload(rootId, name, blob) {
+/* Write one uploaded file into the Drive Upload/ folder. Returns its name.
+   With `overwrite`, an existing file of the same name is REPLACED in place
+   (same Drive file id) instead of creating a duplicate — used when saving
+   edits back to a document already stored in the folder. */
+export async function writeDriveUpload(rootId, name, blob, overwrite) {
   const token = _getToken();
   if (!token) return null;
   const cache = _cacheFor(rootId);
   const parentId = await _ensureFolderPath(token, rootId, ['Upload'], cache);
-  await _uploadBinary(token, parentId, name, blob, null);
+  let existingId = null;
+  if (overwrite) {
+    const found = await _findChild(token, name, parentId, false).catch(() => []);
+    if (found.length) existingId = found[0].id;
+  }
+  await _uploadBinary(token, parentId, name, blob, existingId);
   return name;
 }
 

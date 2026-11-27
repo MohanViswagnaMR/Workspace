@@ -16,7 +16,7 @@
    lack showDirectoryPicker — isLocalFSSupported() returns false and callers
    fall back to Google Drive.
    ========================================================================= */
-import { buildFolderPlan, parseFolderTree, slugifyTitle, FILE_PAGE_EXT_RE, markdownToInfo } from './markdown.js';
+import { buildFolderPlan, parseFolderTree, slugifyTitle, FILE_PAGE_EXT_RE, markdownToInfo, markdownToNode, nodeToMarkdown } from './markdown.js';
 
 const IDB_DB    = 'workspace-localfs';
 const IDB_VER   = 1;
@@ -239,7 +239,8 @@ export async function removeLocalWorkspaceRecord(id) {
   // for a workspace we're forgetting. Then drop the handle + caches. No file
   // on disk is ever removed here — this only disconnects.
   clearTimeout(_writeTimers[id]); delete _writeTimers[id];
-  await idbDelete(id); revokeLocalURLs(id); delete _treeCache[id]; delete _uploadNameCache[id];
+  await idbDelete(id); revokeLocalURLs(id);
+  delete _treeCache[id]; delete _uploadNameCache[id]; delete _rawCache[id];
 }
 
 export async function requestPermissionForHandleDetailed(handle, write = true) {
@@ -407,6 +408,137 @@ export async function readWorkspaceTree(id) {
   return _readTreeFromHandle(id, rec.handle);
 }
 
+/* ============================================================ raw projects */
+/* A RAW project is any ordinary folder attached to a workspace (VS Code
+   style) — no Space/ layout, no info.md, the folder's own files ARE the
+   pages. Reading maps the real tree 1:1: directories → folder nodes, .md
+   files → pages (frontmatter written by this app restores its true kind;
+   everything else stays verbatim markdown), other text files → file pages.
+   Binary files and oversized files are skipped (v1 shows text only).
+
+   Writing back NEVER restructures the folder: each node remembers the disk
+   path it came from (sticky — an in-app rename does not rename the file),
+   and only changed content is rewritten. Pages created in-app get a path
+   under their parent folder on first save. Nothing on disk is ever deleted:
+   trashing a page only hides it, so it reappears on the next load. */
+const _rawCache = {};   // id -> { contentByPath: {path: lastText}, pathById: {nodeId: path} }
+const RAW_SKIP = /^(\.|node_modules$|dist$|build$|out$|__pycache__$|venv$)/;
+const RAW_MAX_FILE = 1024 * 1024;   // 1 MB — bigger files are skipped
+const _rid = () => 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
+export async function readRawProjectTree(id) {
+  const rec = await idbGet(id);
+  if (!rec) throw new Error('Project folder record not found in IndexedDB');
+  if (!(await verifyPermission(rec.handle, true))) throw new Error('Permission denied');
+  const nodes = {};
+  const contentByPath = {}, pathById = {};
+  const walk = async (dir, rel, parentId) => {
+    const entries = [];
+    try { for await (const e of dir.values()) entries.push(e); } catch (_) { return; }
+    entries.sort((a, b) => a.kind === b.kind
+      ? a.name.localeCompare(b.name) : (a.kind === 'directory' ? -1 : 1));
+    let sort = 0;
+    for (const e of entries) {
+      if (RAW_SKIP.test(e.name)) continue;
+      const p = rel ? rel + '/' + e.name : e.name;
+      if (e.kind === 'directory') {
+        const id2 = _rid();
+        nodes[id2] = { id: id2, kind: 'folder', title: e.name, icon: '', cover: '',
+          parentId, sort: sort++, blocks: [] };
+        pathById[id2] = p;
+        await walk(e, p, id2);
+        continue;
+      }
+      let text = null;
+      try {
+        const f = await e.getFile();
+        if (f.size <= RAW_MAX_FILE) {
+          text = await f.text();
+          if (text.slice(0, 2000).includes('\u0000')) text = null;   // binary
+        }
+      } catch (_) {}
+      if (text === null) continue;
+      const ext = (e.name.match(/\.([^.]+)$/)?.[1] || '').toLowerCase();
+      let node;
+      if (ext === 'md' || ext === 'markdown') {
+        // markdownToNode restores pages this app wrote (frontmatter) as their
+        // true kind with a STABLE id; plain markdown stays verbatim 'md'
+        node = markdownToNode(text, { fallbackTitle: e.name.replace(/\.[^.]+$/, '') }).node;
+        node.parentId = parentId;   // structure comes from the real folders
+        node.sort = sort++;
+      } else {
+        node = { id: _rid(), kind: 'file', title: e.name, ext, plugin: '',
+          icon: '', cover: '', parentId, sort: sort++, data: text };
+      }
+      nodes[node.id] = node;
+      pathById[node.id] = p;
+      contentByPath[p] = text;
+    }
+  };
+  await walk(rec.handle, '', null);
+  _rawCache[id] = { contentByPath, pathById };
+  return { nodes, favorites: [], uploads: [], info: {}, raw: true };
+}
+
+/* When the store merge re-keys colliding node ids, the sticky paths must
+   follow — otherwise the re-keyed node would look new and its file would be
+   written again under a duplicate name. */
+export function remapRawProjectIds(id, idMap) {
+  const c = _rawCache[id];
+  if (!c) return;
+  for (const [oldId, newId] of Object.entries(idMap)) {
+    if (c.pathById[oldId] !== undefined) {
+      c.pathById[newId] = c.pathById[oldId];
+      delete c.pathById[oldId];
+    }
+  }
+}
+
+/* Write ONLY what changed back into a raw project's real files. */
+export async function writeRawProject(id, nodesMap) {
+  try {
+    const rec = await idbGet(id);
+    if (!rec) return false;
+    if (!(await verifyPermission(rec.handle, true))) return false;
+    const cache = _rawCache[id] || (_rawCache[id] = { contentByPath: {}, pathById: {} });
+    const safe = s => (s || 'Untitled').replace(/[\/\\:*?"<>|]/g, ' ').trim() || 'Untitled';
+    const nameOf = n => n.kind === 'file' ? safe(n.title)
+      : n.kind === 'folder' ? safe(n.title)
+      : safe(n.title) + '.md';
+    const contentOf = n => n.kind === 'md' ? (n.md || '')
+      : n.kind === 'file' ? (n.data || '')
+      : n.kind === 'folder' ? null
+      : nodeToMarkdown(n);   // smart pages round-trip via their frontmatter
+    /* sticky path: assigned once (at load, or on a new node's first save) */
+    const pathFor = n => {
+      if (cache.pathById[n.id]) return cache.pathById[n.id];
+      const parent = n.parentId ? nodesMap[n.parentId] : null;
+      const dir = parent ? pathFor(parent) : '';
+      cache.pathById[n.id] = (dir ? dir + '/' : '') + nameOf(n);
+      return cache.pathById[n.id];
+    };
+    for (const n of Object.values(nodesMap)) {
+      if (n.trashed || n.archived) continue;
+      if (n.kind === 'folder') {
+        const isNew = !cache.pathById[n.id];
+        const p = pathFor(n);
+        if (isNew) await _dir(rec.handle, p.split('/'), true);
+        continue;
+      }
+      const content = contentOf(n);
+      if (content == null) continue;
+      const p = pathFor(n);
+      if (cache.contentByPath[p] === content) continue;
+      await _writeFileAtPath(rec.handle, p, content);
+      cache.contentByPath[p] = content;
+    }
+    return true;
+  } catch (e) {
+    console.warn('[localfs] raw project write failed:', e.message);
+    return false;
+  }
+}
+
 /* ================================================================ write tree */
 const _treeCache = {};        // id -> Map(path -> lastWrittenText)
 const _dirCache = {};         // id -> Set(folder-node dir paths at last save)
@@ -485,14 +617,16 @@ export async function writeWorkspaceTreeNow(id, store) {
 
 /* ================================================================ uploads */
 /* Write an uploaded file into Upload/. Accepts a Blob/File directly (no
-   base64 round trip) or a data-URL string. Returns the on-disk filename. */
-export async function writeLocalUploadFile(wsId, originalName, fileOrDataUrl) {
+   base64 round trip) or a data-URL string. Returns the on-disk filename.
+   `asName` overwrites that exact file instead of minting a new timestamped
+   name — used when saving edits back to a document already in the folder. */
+export async function writeLocalUploadFile(wsId, originalName, fileOrDataUrl, asName) {
   try {
     const rec = await idbGet(wsId);
     if (!rec) return null;
     if (!(await verifyPermission(rec.handle, true))) return null;
     const dir = await rec.handle.getDirectoryHandle(UPLOAD_DIR, { create: true });
-    const safe = Date.now() + '_' + slugifyTitle(originalName).replace(/\s+/g, '_');
+    const safe = asName || Date.now() + '_' + slugifyTitle(originalName).replace(/\s+/g, '_');
     const fh = await dir.getFileHandle(safe, { create: true });
     const w = await fh.createWritable();
     const blob = fileOrDataUrl instanceof Blob

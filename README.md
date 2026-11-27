@@ -54,7 +54,15 @@ away.
   local Docker bridge. Smart pages can flip to their raw on-disk `.md`.
 - **Guided setup** — creating a workspace is a stepped wizard: name, layout,
   theme, plugins and starter pages.
-- **Import** — bring in `.docx` files via mammoth.
+- **Import keeps files as they are** — Markdown, text and code files land
+  verbatim; Word, Excel and PowerPoint documents are stored byte-for-byte in
+  `Upload/`. Nothing is ever converted.
+- **Word documents are editable** — `.docx` opens on a page-style canvas with a
+  formatting toolbar (headings, bold/italic/underline, lists, alignment) and
+  saves back to the real file. Saving preserves every other part of the
+  package, re-emits content it can't model (images, fields) as the original
+  XML, and keeps each run's own fonts, sizes and colours. `.xlsx` and `.pptx`
+  are read-only previews.
 - **Homepage** — a top navbar with in-app **Docs** and the **Plugin Store**,
   a Google Drive connection indicator, and a dark/light switch. Defaults to
   dark mode with a rose accent.
@@ -180,6 +188,8 @@ src/
     smart.jsx       Block editor (smart pages) + databases
     markdown.jsx    Simple raw-markdown page editor
     coderpage.jsx   IDE-style editor page (source of the built-in plugin)
+    officepage.jsx  Word/Excel/PowerPoint viewer (built-in plugin; reads
+                    OOXML with no dependencies)
   services/
     plugin.js       Plugin-type registry (page, theme; planned: layout, …)
     filehandler.js  File-extension → handler/plugin resolution
@@ -230,7 +240,7 @@ launches in its own standalone window.
 | Storage    | File System Access API · Google Drive API     |
 | Frontmatter| js-yaml                                        |
 | Icons      | lucide-react                                   |
-| Import     | mammoth (`.docx` → blocks)                     |
+| Office files| none — OOXML unzipped with `DecompressionStream`, parsed with `DOMParser` |
 
 ---
 

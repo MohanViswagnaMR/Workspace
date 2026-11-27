@@ -18,8 +18,12 @@ import {
   requestPermissionForHandleDetailed,
   getLocalWorkspaceRecord,
   removeLocalWorkspaceRecord,
+  readRawProjectTree,
+  writeRawProject,
+  remapRawProjectIds,
   writeLocalUploadFile,
   deleteLocalUploadFile,
+  readLocalUploadURL,
   writeLocalPlugin,
   deleteLocalPlugin,
 } from './storage/localfs.js';
@@ -274,108 +278,65 @@ function markdownToBlocks(md){
   return blocks.length?blocks:[{id:nid(),type:'text',html:''}];
 }
 
-function htmlToBlocks(htmlStr){
-  const wrap=document.createElement('div');
-  wrap.innerHTML=htmlStr;
-  const out=[];
-  function walk(el){
-    for(const n of el.childNodes){
-      if(n.nodeType===3){const t=n.textContent.trim();if(t)out.push({id:nid(),type:'text',html:t});continue;}
-      if(n.nodeType!==1)continue;
-      const tag=n.tagName.toLowerCase();
-      if(tag==='h1'){out.push({id:nid(),type:'h1',html:n.innerHTML});continue;}
-      if(tag==='h2'){out.push({id:nid(),type:'h2',html:n.innerHTML});continue;}
-      if(['h3','h4','h5','h6'].includes(tag)){out.push({id:nid(),type:'h3',html:n.innerHTML});continue;}
-      if(tag==='hr'){out.push({id:nid(),type:'divider'});continue;}
-      if(tag==='blockquote'){out.push({id:nid(),type:'quote',html:n.textContent.trim()});continue;}
-      if(tag==='pre'){
-        const c=n.querySelector('code');
-        const lang=(c?.className||'').replace(/language-/,'').trim()||'plain text';
-        out.push({id:nid(),type:'code',code:(c||n).textContent,lang});continue;
-      }
-      if(tag==='table'){
-        const headers=[];
-        const rows=[];
-        // collect header cells from thead or first tr
-        const thead=n.querySelector('thead');
-        const headerRow=thead
-          ? thead.querySelector('tr')
-          : n.querySelector('tr');
-        if(headerRow){
-          headerRow.querySelectorAll('th,td').forEach(c=>headers.push(c.textContent.trim()));
-        }
-        // collect body rows (skip the header row)
-        const allRows=Array.from(n.querySelectorAll('tr'));
-        const bodyRows=thead?Array.from((n.querySelector('tbody')||n).querySelectorAll('tr')):allRows.slice(1);
-        bodyRows.forEach(tr=>{
-          const cells=[];
-          tr.querySelectorAll('td,th').forEach(c=>cells.push(c.textContent.trim()));
-          if(cells.some(c=>c)) rows.push(cells);
-        });
-        if(headers.length) out.push(buildTableBlock(headers,rows));
-        continue;
-      }
-      if(tag==='ul'||tag==='ol'){
-        const bt=tag==='ul'?'bullet':'number';
-        for(const li of n.children){
-          if(li.tagName.toLowerCase()!=='li')continue;
-          const cb=li.querySelector('input[type=checkbox]');
-          if(cb){out.push({id:nid(),type:'todo',html:li.textContent.trim(),checked:cb.checked});}
-          else{const cl=li.cloneNode(true);cl.querySelectorAll('ul,ol').forEach(x=>x.remove());
-            out.push({id:nid(),type:bt,html:cl.innerHTML.trim()});}
-        }
-        continue;
-      }
-      if(tag==='p'){const h=n.innerHTML.trim();out.push({id:nid(),type:'text',html:h});continue;}
-      if(tag==='br'){out.push({id:nid(),type:'text',html:''});continue;}
-      if(['head','script','style','nav','footer'].includes(tag)) continue;
-      walk(n);
-    }
-  }
-  walk(wrap);
-  return out.length?out:[{id:nid(),type:'text',html:''}];
-}
-
 /* ---------------- Import file modal ---------------- */
-function ImportModal({onImport,onClose}){
+/* Everything the picker offers. NOTHING here is ever converted — text files
+   are stored as text, Office documents as their original bytes. */
+const IMPORT_ACCEPT='.md,.markdown,.txt,.html,.htm,.css,.js,.jsx,.ts,.tsx,'
+  +'.json,.py,.rb,.go,.rs,.java,.c,.h,.cpp,.sh,.bash,.yaml,.yml,.toml,.xml,.svg,'
+  +'.csv,.sql,.ini,.conf,.log,'
+  +'.docx,.doc,.xlsx,.xls,.pptx,.ppt';
+/* Microsoft Office documents — ZIP containers of XML (or, for the legacy
+   three, OLE2). Both are binary, so they are stored as bytes and rendered by
+   the built-in Office Viewer plugin; they never become text. */
+const OFFICE_EXT_RE=/\.(docx?|xlsx?|pptx?)$/i;
+const OFFICE_ICONS={docx:'📝',doc:'📝',xlsx:'📊',xls:'📊',pptx:'📈',ppt:'📈'};
+/* Frontmatter written by this app — a page file copied out of a workspace
+   folder says which kind it is, so it can be restored as exactly that. */
+const WS_FRONTMATTER_TYPE=/^type:\s*(page|markdown|database|folder|plugin|file)\s*$/m;
+
+/* Next sort index at the top level of ONE project (null = the main folder).
+   Every "append at top level" site must count within its own project, or new
+   pages get sort indices from another project's sibling set. */
+const topSortFor=(ns,pid=null)=>Object.values(ns)
+  .filter(n=>n.parentId===null&&!n.trashed&&(n.projectId||null)===pid).length;
+
+function ImportModal({onImport,onImportOffice,onClose}){
   const [drag,setDrag]=React.useState(false);
   const [busy,setBusy]=React.useState(false);
   const [err,setErr]=React.useState('');
   const fileRef=React.useRef();
 
+  /* An imported file lands in the workspace AS IT IS: the bytes you pick are
+     the bytes written to disk. A .md becomes a simple markdown page; any other
+     text file becomes a file page opened by its handler (the Coder Page, or
+     the built-in text editor); an Office document is stored as its original
+     bytes and read by the Office Viewer. Nothing is ever converted. */
   async function process(file){
     if(!file)return;
     setBusy(true);setErr('');
     try{
       const ext=file.name.split('.').pop().toLowerCase();
       const baseName=file.name.replace(/\.[^/.]+$/,'');
-      let title=baseName;
-      let blocks;
 
-      if(ext==='md'){
+      if(OFFICE_EXT_RE.test(file.name)){
+        await onImportOffice(file);
+      } else if(ext==='md'||ext==='markdown'){
         const text=await file.text();
-        const lines=text.split('\n');
-        if(lines[0]?.startsWith('# ')){title=lines[0].slice(2).trim();lines.shift();}
-        blocks=markdownToBlocks(lines.join('\n'));
-      } else if(ext==='txt'){
-        const text=await file.text();
-        blocks=text.split('\n').map(l=>({id:nid(),type:'text',html:inlineToHtml(l)}));
-      } else if(ext==='html'||ext==='htm'){
-        const text=await file.text();
-        const m=text.match(/<title[^>]*>([^<]+)<\/title>/i);
-        if(m)title=m[1].trim();
-        blocks=htmlToBlocks(text);
-      } else if(ext==='docx'){
-        const buf=await file.arrayBuffer();
-        const m=await import('mammoth/mammoth.browser');
-        const mammoth=m.default||m;
-        const res=await mammoth.convertToHtml({arrayBuffer:buf});
-        blocks=htmlToBlocks(res.value);
+        const fm=text.match(/^---\n([\s\S]*?)\n---/);
+        if(fm&&WS_FRONTMATTER_TYPE.test(fm[1])){
+          // one of our own page files — restore the kind its frontmatter states
+          const {node}=markdownToNode(text,{fallbackTitle:baseName});
+          const {id,parentId,sort,trashed,archived,...rest}=node;
+          onImport(rest);
+        } else {
+          // any other markdown: kept exactly as typed, frontmatter and all
+          onImport({kind:'md',title:baseName,md:text});
+        }
+      } else if(FILE_PAGE_EXT_RE.test(file.name)){
+        onImport({kind:'file',title:file.name,ext,plugin:'',data:await file.text()});
       } else {
-        throw new Error('Unsupported format — use .md, .txt, .html, or .docx');
+        throw new Error(`Can’t import “.${ext}” — pick a text file (.md, .txt, .html, .css, .js, .py, .json, …) or an Office document (.docx, .xlsx, .pptx).`);
       }
-
-      onImport({title,blocks});
       onClose();
     }catch(e){
       setErr(e.message||'Import failed');
@@ -400,12 +361,71 @@ function ImportModal({onImport,onClose}){
             ? <><div className="import-ic">⏳</div><p>Importing…</p></>
             : <><div className="import-ic">📂</div>
                 <p><strong>Drop a file here</strong> or <span className="import-link">click to browse</span></p>
-                <p className="import-formats">.md &nbsp;·&nbsp; .txt &nbsp;·&nbsp; .html &nbsp;·&nbsp; .docx</p></>}
+                <p className="import-formats">.md &nbsp;·&nbsp; .txt &nbsp;·&nbsp; .html &nbsp;·&nbsp; .css &nbsp;·&nbsp; .js &nbsp;·&nbsp; .py &nbsp;·&nbsp; .json &nbsp;·&nbsp; …
+                  <br/>.docx &nbsp;·&nbsp; .xlsx &nbsp;·&nbsp; .pptx</p>
+                <p className="import-formats">every file is stored exactly as it is — nothing is converted</p></>}
         </div>
         {err&&<div className="import-err">{err}</div>}
         <input ref={fileRef} type="file" style={{display:'none'}}
-          accept=".md,.txt,.html,.htm,.docx"
+          accept={IMPORT_ACCEPT}
           onChange={e=>process(e.target.files?.[0])}/>
+      </div>
+    </div>
+  </div>;
+}
+
+/* ---------------- Add-project modal (multi-root) ----------------
+   Each choice runs inside the click (a user gesture), so the folder picker is
+   allowed to open. "Add as a project" links a folder in place; "Import" copies
+   a folder's pages into an existing project (non-destructive); "New workspace"
+   switches away to that folder as its own workspace. */
+function ProjectModal({projects,onAttach,onImport,onNewWorkspace,onClose}){
+  const list=(projects&&projects.length)?projects:[];
+  // '' = the main folder — MUST match the first <option>'s value below, or the
+  // untouched default would import into a projectId no save target ever writes
+  const [target,setTarget]=React.useState('');
+  return <div className="overlay" onClick={onClose}>
+    <div className="modal" onClick={e=>e.stopPropagation()} style={{maxWidth:440}}>
+      <div className="modal-h">
+        <h3>Add a project</h3>
+        <button className="x" onClick={onClose}><Ic n="x"/></button>
+      </div>
+      <div style={{padding:'18px 22px 22px',display:'flex',flexDirection:'column',gap:12}}>
+        <button className="proj-opt" onClick={onAttach}>
+          <span className="proj-opt-ic">📁</span>
+          <span className="proj-opt-tx">
+            <b>Add a folder as a project</b>
+            <small>Pick any folder on this computer — its files show as pages in their own
+              sidebar section, and edits save back to the real files. The folder itself
+              stays exactly where it is.</small>
+          </span>
+        </button>
+
+        <div className="proj-opt as-block">
+          <div className="proj-opt-row">
+            <span className="proj-opt-ic">📥</span>
+            <span className="proj-opt-tx">
+              <b>Import a folder’s pages into…</b>
+              <small>Copies the pages into the project you choose. The original folder is left untouched.</small>
+            </span>
+          </div>
+          <div className="proj-opt-actions">
+            <select className="cb-input" value={target} onChange={e=>setTarget(e.target.value)}
+              style={{height:32,flex:1}}>
+              {list.map((p,i)=><option key={p.id} value={i===0?'':p.id}>
+                {i===0?(p.name||'Main folder'):p.name}</option>)}
+            </select>
+            <button className="btn" onClick={()=>onImport(target||null)}>Choose folder…</button>
+          </div>
+        </div>
+
+        <button className="proj-opt" onClick={onNewWorkspace}>
+          <span className="proj-opt-ic">🗂️</span>
+          <span className="proj-opt-tx">
+            <b>Open as a new workspace instead</b>
+            <small>Switch away to that folder as its own separate workspace.</small>
+          </span>
+        </button>
       </div>
     </div>
   </div>;
@@ -846,7 +866,7 @@ manifest.json:
   "description": "One line describing it",
   "apiVersion": 1,
   "handles": [".csv"],   ← ONLY for file-handler plugins: the file types it opens. Omit for a custom page plugin.
-  "permissions": []      ← ONLY what you actually use: "pages:read" (api.listPages), "pages:navigate" (api.openPage). The user sees and can revoke these.
+  "permissions": []      ← ONLY what you actually use: "pages:read" (api.listPages), "pages:navigate" (api.openPage), "files:read" (api.readFile), "files:write" (api.writeFile). The user sees and can revoke these.
 }
 The complete, up-to-date permission list lives in docs/PERMISSIONS.md in the
 Workspace repository (github.com/MohanViswagnaMR/Workspace) and in the app's
@@ -1545,13 +1565,112 @@ function Workspace(){
     return out;
   };
 
+  /* ---- Projects (multi-root, local only in v1) --------------------------
+     A local workspace keeps its MAIN folder and may ATTACH extra project
+     folders. Each attached project is its own local folder handle (reusing the
+     existing per-id storage in localfs), remembered per workspace in
+     localStorage. Nodes/uploads from an attached project carry a `projectId`
+     tag in memory ONLY (never written to disk); a node with no projectId lives
+     in the main folder. Save splits by that tag; each project writes to its own
+     folder. */
+  const projectsKey=wsId=>'wsProjects:'+wsId;
+  const loadAttachedProjects=wsId=>{
+    try{ const v=JSON.parse(localStorage.getItem(projectsKey(wsId))||'[]'); return Array.isArray(v)?v:[]; }
+    catch(_){ return []; }
+  };
+  const saveAttachedProjects=(wsId,list)=>{
+    try{ localStorage.setItem(projectsKey(wsId),JSON.stringify(list||[])); }catch(_){}
+  };
+  /* Every folder id used as an ATTACHED project by ANY workspace — these are
+     real local handles in IDB, so we must hide them from the workspace list and
+     the switcher (they aren't standalone workspaces). */
+  const allAttachedProjectIds=()=>{
+    const set=new Set();
+    try{
+      for(let i=0;i<localStorage.length;i++){
+        const k=localStorage.key(i);
+        if(k&&k.startsWith('wsProjects:')){
+          try{ (JSON.parse(localStorage.getItem(k))||[]).forEach(p=>p&&p.id&&set.add(p.id)); }catch(_){}
+        }
+      }
+    }catch(_){}
+    return set;
+  };
+  /* Drop attached-project handles from a local index/list. */
+  const withoutAttached=list=>{
+    const hidden=allAttachedProjectIds();
+    return (list||[]).filter(w=>!hidden.has(w.id));
+  };
+  /* One pass over the merged store → per-folder save targets. Used by BOTH
+     save paths (the debounced persist effect and flushCurrent) so they can
+     never disagree about which folder owns which nodes. Attached projects
+     keep their OWN info.md (captured when the project was loaded); error'd
+     projects are skipped so a folder we couldn't read is never rewritten. */
+  const buildSaveTargets=st=>{
+    const a=st.active;
+    const info={theme:st.theme,accent:st.accent,font:st.font,fontSize:st.fontSize,customFonts:st.customFonts,description:st.description,pageBg:st.pageBg,templateRepo:st.templateRepo,fileHandlers:st.fileHandlers,fileHandlersCode:st.fileHandlersCode};
+    const buckets=new Map();   // pid (null = main folder) → {nodes,favorites,uploads}
+    const bucket=pid=>{let b=buckets.get(pid);if(!b){b={nodes:{},favorites:[],uploads:[]};buckets.set(pid,b);}return b;};
+    Object.values(st.nodes).forEach(n=>{ bucket(n.projectId||null).nodes[n.id]=n; });
+    (st.favorites||[]).forEach(fid=>{ const n=st.nodes[fid]; if(n) bucket(n.projectId||null).favorites.push(fid); });
+    (st.uploads||[]).forEach(u=>{ bucket(u.projectId||null).uploads.push(u); });
+    const targets=[{type:a.type,id:a.id,folderId:a.folderId,payload:{...bucket(null),info}}];
+    (st.projects||[]).filter(p=>!p.main&&p.type==='local'&&!p.error).forEach(p=>
+      targets.push({type:p.raw?'rawlocal':'local',id:p.id,payload:{...bucket(p.id),info:p.info||{}}}));
+    return targets;
+  };
+  const writeSaveTargets=targets=>Promise.all(targets.map(t=>
+    t.type==='local'?writeWorkspaceTreeNow(t.id,t.payload)
+    :t.type==='rawlocal'?writeRawProject(t.id,t.payload.nodes)   // ordinary folder: content-only writes
+    :t.type==='gdrive'?writeGdriveWorkspaceTree(t.folderId,t.payload):null));
+  /* Merge one attached project's freshly-read tree into the live maps, tagging
+     everything with its projectId. Node ids are persisted in frontmatter, so a
+     folder that is a COPY of another (a backup, or the same folder attached
+     twice) would collide id-for-id and silently REPLACE the originals — and
+     the next save would then delete the real files from the main folder.
+     Colliding ids are re-keyed instead (parent links and favorites remapped);
+     the fresh ids are simply written back into the project's own frontmatter
+     on its next save. */
+  const mergeProjectData=(nodes,uploads,favorites,pdata,pid)=>{
+    const src=Object.values(pdata.nodes||{});
+    const idMap={};
+    src.forEach(n=>{ if(nodes[n.id]) idMap[n.id]=nid(); });
+    src.forEach(n=>{
+      const id=idMap[n.id]||n.id;
+      nodes[id]={...n,id,parentId:n.parentId?(idMap[n.parentId]||n.parentId):null,projectId:pid};
+    });
+    uploads.push(...(pdata.uploads||[]).map(u=>({...u,projectId:pid})));
+    favorites.push(...(pdata.favorites||[]).map(f=>idMap[f]||f));
+    // raw projects track a sticky disk path per node id — keep it in step
+    if(Object.keys(idMap).length) remapRawProjectIds(pid,idMap);
+  };
+
   /* ---- assemble store from freshly-loaded data + activate ---- */
-  const mountStore=(data,active,theme,accent,localList)=>{
+  const mountStore=async(data,active,theme,accent,localList)=>{
     const info=data.info||{};   // workspace-level appearance (info.md)
+    let nodes={...(data.nodes||{})};
+    let uploads=[...(data.uploads||[])];
+    let favorites=[...(data.favorites||[])];
+    // Projects: the main folder is always project #0; attached folders follow.
+    // Their trees are independent folders — read them in parallel.
+    const projects=[{id:active.id,name:active.name,type:active.type,main:true}];
+    if(active.type==='local'){
+      const results=await Promise.all(loadAttachedProjects(active.id).map(p=>
+        (p.raw?readRawProjectTree(p.id):readWorkspaceTree(p.id)).then(d=>({p,d}),e=>({p,e}))));
+      for(const {p,d,e} of results){
+        if(d){
+          mergeProjectData(nodes,uploads,favorites,d,p.id);
+          projects.push({id:p.id,name:p.name,type:'local',raw:!!p.raw,info:d.info||{}});
+        }else{
+          console.warn('[projects] could not load attached project',p.id,e?.message);
+          projects.push({id:p.id,name:p.name,type:'local',raw:!!p.raw,error:true});
+        }
+      }
+    }
     setStore({
-      nodes:data.nodes||{},favorites:data.favorites||[],
+      nodes,favorites,
       currentId:data.currentId||Object.keys(data.nodes||{})[0]||DASH_ID,
-      uploads:data.uploads||[],
+      uploads,
       theme:info.theme||theme, accent:info.accent||accent,
       font:info.font||'default', description:info.description||'',
       fontSize:info.fontSize||'default', customFonts:info.customFonts||[],
@@ -1559,7 +1678,8 @@ function Workspace(){
       templateRepo:info.templateRepo||'',
       fileHandlers:info.fileHandlers||{},   // ext → plugin id | 'text' (Home layout)
       fileHandlersCode:info.fileHandlersCode||{},   // same map, Code layout
-      active, localList:localList||[],
+      active, localList:withoutAttached(localList),
+      projects,
       tutorialCompleted:getCookie('ws_tutorial')==='1',
     });
     // Demo workspaces are memory-only — never remember them across reloads.
@@ -1574,7 +1694,8 @@ function Workspace(){
     (async()=>{
       const {theme,accent}=readTheme();
       const localIndex=isLocalFSSupported()?await loadLocalWorkspaceIndex():[];
-      const localList=localIndex.map(l=>({id:l.id,name:l.name||l.dirName,type:'local',accessible:l.accessible}));
+      // attached project folders are real handles too — hide them from the lists
+      const localList=withoutAttached(localIndex.map(l=>({id:l.id,name:l.name||l.dirName,type:'local',accessible:l.accessible})));
       const ptr=readActivePointer();
       const driveConnected=!!getDriveToken();
       const goHome=extra=>{
@@ -1591,7 +1712,7 @@ function Workspace(){
           const entry=localIndex.find(l=>l.id===ptr.id);
           if(entry&&entry.accessible){
             const data=await readWorkspaceTree(ptr.id);
-            if(alive){ mountStore(data,{id:ptr.id,name:ptr.name||entry.name,type:'local'},theme,accent,localList); setBooting(false); }
+            if(alive){ await mountStore(data,{id:ptr.id,name:ptr.name||entry.name,type:'local'},theme,accent,localList); setBooting(false); }
             return;
           }
           goHome(); return; // needs a click to grant folder permission
@@ -1599,7 +1720,7 @@ function Workspace(){
         if(ptr.type==='gdrive'){
           if(getDriveToken()){
             const data=await readGdriveWorkspaceTree(ptr.folderId);
-            if(alive){ mountStore(data,{id:ptr.folderId,name:ptr.name,type:'gdrive',folderId:ptr.folderId},theme,accent,localList); setBooting(false); }
+            if(alive){ await mountStore(data,{id:ptr.folderId,name:ptr.name,type:'gdrive',folderId:ptr.folderId},theme,accent,localList); setBooting(false); }
             return;
           }
           goHome(); return; // needs a click to re-authenticate
@@ -1626,15 +1747,14 @@ function Workspace(){
     // Freshly opened / switched workspace → nothing to save yet; don't rewrite it.
     if(savedRef.current.id!==active.id){ savedRef.current.id=active.id; setSaveState('saved'); return; }
 
-    const info={theme:store.theme,accent:store.accent,font:store.font,fontSize:store.fontSize,customFonts:store.customFonts,description:store.description,pageBg:store.pageBg,templateRepo:store.templateRepo,fileHandlers:store.fileHandlers,fileHandlersCode:store.fileHandlersCode};
-    const payload={nodes:store.nodes,favorites:store.favorites,uploads:store.uploads,info};
     setSaveState('saving');
     clearTimeout(driveTimer.current);
     const delay=active?.type==='gdrive'?1500:600;
     driveTimer.current=setTimeout(async()=>{
       try{
-        if(active?.type==='local') await writeWorkspaceTreeNow(active.id,payload);
-        else if(active?.type==='gdrive') await writeGdriveWorkspaceTree(active.folderId,payload);
+        // split the store into per-folder payloads HERE, once per actual save —
+        // this effect fires on every keystroke, the timer only survives the last
+        await writeSaveTargets(buildSaveTargets(store));
         setSaveState('saved');
       }catch(e){ console.warn('[save] failed:',e.message); setSaveState('error'); }
     },delay);
@@ -1663,7 +1783,7 @@ function Workspace(){
         const id=nid();
         setStore(s=>{
           if(!s) return s;
-          const sort=Object.values(s.nodes).filter(n=>n.parentId===null&&!n.trashed).length;
+          const sort=topSortFor(s.nodes);   // lands in the main folder
           const nn={id,kind:'page',title:'',icon:'',cover:'',parentId:null,sort,blocks:[{id:nid(),type:'text',html:''}]};
           return {...s,nodes:{...s.nodes,[id]:nn},currentId:id};
         });
@@ -1682,7 +1802,7 @@ function Workspace(){
     const {theme,accent}=readTheme();
     const localIndex=isLocalFSSupported()?await loadLocalWorkspaceIndex():[];
     const localList=localIndex.map(l=>({id:l.id,name:l.name||l.dirName,type:'local',accessible:l.accessible}));
-    mountStore(data,active,theme,accent,localList);
+    await mountStore(data,active,theme,accent,localList);
     setModal(null); setBooting(false);
     setHome(h=>({...h,pointer:null,busy:false,error:''}));
     setExpanded({});
@@ -1777,6 +1897,110 @@ function Workspace(){
     }catch(e){ if(e?.name!=='AbortError') alert('Could not open the folder: '+(e?.message||e)); }
   };
 
+  /* =================== Projects (attach / remove / import) =================== */
+  /* Attach a folder to the CURRENT workspace as a new project. It becomes its
+     own local handle (openExistingDirectory registers it + reads its tree if it
+     already looks like a workspace); an empty folder becomes a fresh project
+     whose Space/ is created on first save. Its nodes/uploads are merged into the
+     live store, tagged with the new projectId, and the attachment is remembered
+     in localStorage so it reloads next time. */
+  const attachProjectFolder=async()=>{
+    if(!store||store.active?.type!=='local'){
+      alert('Projects can be added to local-folder workspaces only for now.'); return;
+    }
+    const wsId=store.active.id;
+    const pid=nid();
+    try{
+      const rec=await openExistingDirectory(pid);
+      const name=rec.name||'Project';
+      /* A workspace-shaped folder (has Space/) attaches as a workspace project;
+         ANY other folder attaches as a RAW project — its real files become the
+         pages, VS Code style. openExistingDirectory already registered the
+         handle, so the raw reader can walk it. */
+      const raw=!rec.foundFile;
+      const data=raw?await readRawProjectTree(pid)
+        :(rec.data||await readWorkspaceTree(pid)||{nodes:{},uploads:[],favorites:[]});
+      setStore(s=>{
+        const nodes={...s.nodes};
+        const uploads=[...(s.uploads||[])];
+        const favorites=[...(s.favorites||[])];
+        mergeProjectData(nodes,uploads,favorites,data,pid);
+        return {...s,nodes,uploads,favorites,
+          projects:[...(s.projects||[]),{id:pid,name,type:'local',raw,info:data.info||{}}]};
+      });
+      saveAttachedProjects(wsId,[...loadAttachedProjects(wsId),{id:pid,name,raw}]);
+      setModal(null);
+    }catch(e){
+      try{ await removeLocalWorkspaceRecord(pid); }catch(_){}
+      if(e?.name!=='AbortError') alert('Could not add the project: '+(e?.message||e));
+    }
+  };
+
+  /* Detach a project: drop its pages from the live store and forget its handle.
+     Nothing on disk is touched — the folder and its files stay exactly as they
+     were, it just stops appearing in this workspace. */
+  const removeProject=async pid=>{
+    if(!store||!pid) return;
+    if(!confirm('Remove this project from the workspace?\n\nThe folder and its files are NOT deleted — it just stops showing here.')) return;
+    const wsId=store.active.id;
+    setStore(s=>{
+      const removed=new Set(Object.values(s.nodes).filter(n=>(n.projectId||null)===pid).map(n=>n.id));
+      const nodes={};
+      Object.values(s.nodes).forEach(n=>{ if((n.projectId||null)!==pid) nodes[n.id]=n; });
+      return {...s,nodes,
+        uploads:(s.uploads||[]).filter(u=>(u.projectId||null)!==pid),
+        favorites:(s.favorites||[]).filter(f=>!removed.has(f)),
+        projects:(s.projects||[]).filter(p=>p.id!==pid),
+        currentId:removed.has(s.currentId)?DASH_ID:s.currentId};
+    });
+    saveAttachedProjects(wsId,loadAttachedProjects(wsId).filter(p=>p.id!==pid));
+    try{ await removeLocalWorkspaceRecord(pid); }catch(_){}
+  };
+
+  /* Import a folder's pages INTO an existing project (targetPid: null = main
+     folder). A copy: pages are re-keyed with fresh ids and merged at the target
+     project's top level, and the source folder is read-only — left untouched on
+     disk. (v1 imports pages only; attached images stay in the source folder.) */
+  const importFolderIntoProject=async targetPid=>{
+    if(!store||store.active?.type!=='local'){
+      alert('Importing folders works in local-folder workspaces only for now.'); return;
+    }
+    const tmp=nid();
+    try{
+      const rec=await openExistingDirectory(tmp);
+      // A workspace folder imports its pages; ANY other folder imports its
+      // real text files as pages (same reader the raw projects use).
+      const data=rec.foundFile?rec.data:await readRawProjectTree(tmp).catch(()=>null);
+      // LIVE pages only — the source folder's trash/ and archive/ must not
+      // leak into this workspace's Trash and Archive
+      const src={};
+      Object.values(data?.nodes||{}).forEach(n=>{ if(!n.trashed&&!n.archived) src[n.id]=n; });
+      if(!Object.keys(src).length){
+        alert('That folder has nothing this app can import — no pages and no readable text files.');
+        try{ await removeLocalWorkspaceRecord(tmp); }catch(_){}
+        return;
+      }
+      const idMap={};
+      Object.keys(src).forEach(oldId=>{ idMap[oldId]=nid(); });
+      let topSort=topSortFor(store.nodes,targetPid||null);
+      const imported={};
+      Object.values(src).forEach(n=>{
+        const nn={...n,id:idMap[n.id],parentId:n.parentId?idMap[n.parentId]||null:null};
+        if(targetPid) nn.projectId=targetPid; else delete nn.projectId;
+        if(nn.parentId===null) nn.sort=topSort++;
+        imported[nn.id]=nn;
+      });
+      setStore(s=>({...s,nodes:{...s.nodes,...imported}}));
+      try{ await removeLocalWorkspaceRecord(tmp); }catch(_){}   // we only needed to read it
+      setModal(null);
+      const n=Object.keys(imported).length;
+      alert(`Imported ${n} page${n===1?'':'s'}. The original folder was left untouched.`);
+    }catch(e){
+      try{ await removeLocalWorkspaceRecord(tmp); }catch(_){}
+      if(e?.name!=='AbortError') alert('Could not import the folder: '+(e?.message||e));
+    }
+  };
+
   const connectDriveNew=async(name,description,opts)=>{
     setHome(h=>({...h,busy:true,error:''}));
     try{
@@ -1865,7 +2089,13 @@ function Workspace(){
     if(!entry) return;
     const where=entry.type==='gdrive'?'in Google Drive':'on your computer';
     if(!confirm(`Unlink “${entry.name}”?\n\nThis just removes it from this list — the folder and its Markdown files ${where} are NOT deleted. You can add it back anytime with “Open existing…”.`)) return;
-    if(entry.type==='local') await removeLocalWorkspaceRecord(entry.id).catch(()=>{});
+    if(entry.type==='local'){
+      await removeLocalWorkspaceRecord(entry.id).catch(()=>{});
+      // forget its attached project folders too (handles + the attachment list),
+      // or their ids would stay hidden from the workspace pickers forever
+      for(const p of loadAttachedProjects(entry.id)) await removeLocalWorkspaceRecord(p.id).catch(()=>{});
+      try{ localStorage.removeItem(projectsKey(entry.id)); }catch(_){}
+    }
     if(home.pointer&&home.pointer.id===entry.id){ clearActivePointer(); }
     setHome(h=>({...h,
       list:(h.list||[]).filter(w=>w.id!==entry.id),
@@ -1885,13 +2115,10 @@ function Workspace(){
   /* =================== workspace switching / deletion =================== */
   const flushCurrent=async()=>{
     if(!store) return;
-    const a=store.active;
-    const info={theme:store.theme,accent:store.accent,font:store.font,fontSize:store.fontSize,customFonts:store.customFonts,description:store.description,pageBg:store.pageBg,templateRepo:store.templateRepo,fileHandlers:store.fileHandlers,fileHandlersCode:store.fileHandlersCode};
-    const payload={nodes:store.nodes,favorites:store.favorites,uploads:store.uploads,info};
-    try{
-      if(a?.type==='local') await writeWorkspaceTreeNow(a.id,payload);
-      else if(a?.type==='gdrive'){ clearTimeout(driveTimer.current); await writeGdriveWorkspaceTree(a.folderId,payload); }
-    }catch(_){}
+    // same per-project split as the debounced save — flushing the MERGED store
+    // into the main folder would physically copy attached projects' pages there
+    clearTimeout(driveTimer.current);
+    try{ await writeSaveTargets(buildSaveTargets(store)); }catch(_){}
   };
 
   const switchWorkspace=async wsId=>{
@@ -1906,11 +2133,11 @@ function Workspace(){
         const {granted,reason}=await requestPermissionForHandleDetailed(handle,true);
         if(!granted){ alert(localPermMessage(reason)); return; }
         const data=await readWorkspaceTree(wsId);
-        mountStore(data,{id:wsId,name:target.name,type:'local'},store.theme,store.accent,store.localList);
+        await mountStore(data,{id:wsId,name:target.name,type:'local'},store.theme,store.accent,store.localList);
       }else{
         await authenticateGoogleDrive();
         const data=await readGdriveWorkspaceTree(target.folderId);
-        mountStore(data,{id:target.folderId,name:target.name,type:'gdrive',folderId:target.folderId},store.theme,store.accent,store.localList);
+        await mountStore(data,{id:target.folderId,name:target.name,type:'gdrive',folderId:target.folderId},store.theme,store.accent,store.localList);
       }
       setExpanded({});
     }catch(e){ alert('Could not switch workspace: '+(e?.message||e)); }
@@ -1925,7 +2152,12 @@ function Workspace(){
       ? `Remove “${target.name}” from the list?\n\nThe folder and its Markdown files on your computer are NOT deleted — you can open it again anytime.`
       : `Remove “${target.name}” from the list?\n\nThe folder in Google Drive is NOT deleted — you can reconnect it anytime.`;
     if(!confirm(msg)) return;
-    if(target.type==='local') await removeLocalWorkspaceRecord(wsId).catch(()=>{});
+    if(target.type==='local'){
+      await removeLocalWorkspaceRecord(wsId).catch(()=>{});
+      // forget its attached project folders too (handles + the attachment list)
+      for(const p of loadAttachedProjects(wsId)) await removeLocalWorkspaceRecord(p.id).catch(()=>{});
+      try{ localStorage.removeItem(projectsKey(wsId)); }catch(_){}
+    }
     const newLocal=(store.localList||[]).filter(l=>l.id!==wsId);
     if(isActive){
       clearActivePointer();
@@ -1965,6 +2197,7 @@ function Workspace(){
   const showWelcome=entry==='welcome'||(entry!=='start'&&!hasMemory);
   if(!store&&showWelcome)
     return <WelcomePage onGetStarted={()=>setEntry('start')} onDemo={openDemo}
+      onOpenFolder={connectLocalExisting}
       onDocs={()=>setSitePage('docs')} onAbout={()=>setSitePage('about')}
       onSelfHost={()=>setSitePage('selfhost')} onPlugins={()=>setSitePage('plugins')}
       theme={homeTheme} onToggleTheme={toggleHomeTheme}
@@ -2032,6 +2265,58 @@ function Workspace(){
       .map(n=>({id:n.id,title:n.title,kind:n.kind})),
     openPage,
     theme:store.theme,
+    /* Bytes of the document attached to page `n` — backs the gated
+       api.readFile() (permission 'files:read'). Attachments live in the
+       Upload/ of the folder that OWNS the page: an attached project's pages
+       read from that project's own Upload/, never the main folder's. Both
+       storage backends load uploads as blob URLs, so one fetch is enough; a
+       local folder can also re-read the file straight off disk. */
+    readAttachment:async n=>{
+      let info={};
+      try{ info=JSON.parse(n?.data||'{}')||{}; }catch(_){}
+      const pid=n?.projectId||null;   // which folder owns this page
+      const ups=(store.uploads||[]).filter(u=>(u.projectId||null)===pid);
+      const rec=(info.localName&&ups.find(u=>u.localName===info.localName))
+        ||(info.uploadId&&ups.find(u=>u.id===info.uploadId));
+      let url=rec?.dataUrl;
+      if(!url&&info.localName&&(pid||store.active?.type==='local'))
+        url=(await readLocalUploadURL(pid||store.active.id,info.localName))?.url;
+      if(!url) throw new Error('The attached file is missing from this workspace’s Upload/ folder.');
+      return (await fetch(url)).arrayBuffer();
+    },
+    /* Save edited bytes back over the page's own attachment — backs the gated
+       api.writeFile() (permission 'files:write'). Writes into the OWNING
+       folder's Upload/ (attached projects are local folders in v1). The file
+       keeps its name, so the page's pointer stays valid; the blob URL is
+       re-made (and the stale one revoked) so the next read sees the new
+       content instead of leaking the old bytes. */
+    writeAttachment:async(n,bytes)=>{
+      let info={};
+      try{ info=JSON.parse(n?.data||'{}')||{}; }catch(_){}
+      if(!info.localName&&store.active?.type!=='demo')
+        throw new Error('This page has no attached file to save to.');
+      const blob=new Blob([bytes],{type:info.type||'application/octet-stream'});
+      const a=store.active;
+      const pid=n?.projectId||null;   // attached projects keep their own Upload/
+      if(pid||a?.type==='local'){
+        const written=await writeLocalUploadFile(pid||a.id,info.name||'document',blob,info.localName);
+        if(!written) throw new Error('Could not write the file — the folder may not be writable.');
+      }else if(a?.type==='gdrive'){
+        const written=await writeDriveUpload(a.folderId||a.id,info.localName,blob,true);
+        if(!written) throw new Error('Could not write the file to Google Drive.');
+      }
+      // point the in-memory upload record at the new bytes; revoke the old URL
+      const isRec=u=>(u.projectId||null)===pid&&
+        ((info.localName&&u.localName===info.localName)||(info.uploadId&&u.id===info.uploadId));
+      const old=(store.uploads||[]).find(isRec);
+      const url=URL.createObjectURL(blob);
+      if(old?.dataUrl&&old.dataUrl.startsWith('blob:')&&old.dataUrl!==url){
+        try{ URL.revokeObjectURL(old.dataUrl); }catch(_){}
+      }
+      setStore(s=>({...s,uploads:(s.uploads||[]).map(u=>
+        isRec(u)?{...u,dataUrl:url,size:blob.size}:u)}));
+      return true;
+    },
   };
   /* Install a plugin from raw {id, files}: write it into the workspace's
      plugins/ (local/Drive; demo stays in-memory), then add it to the live
@@ -2088,9 +2373,17 @@ function Workspace(){
 
   const addNode=(parentId,extra={})=>{
     const id=nid();
-    const sibs=Object.values(nodes).filter(n=>n.parentId===parentId&&!n.trashed);
+    // Which project the new node lands in: an explicit projectId (a top-level
+    // add inside a project section) wins; otherwise a child inherits its
+    // parent's project; otherwise it's the main folder (no projectId).
+    const projectId=extra.projectId!==undefined?extra.projectId
+      :(parentId?nodes[parentId]?.projectId:undefined);
+    // siblings = same parent within the same project (top level spans projects)
+    const sibs=Object.values(nodes).filter(n=>n.parentId===parentId&&!n.trashed
+      &&(n.projectId||null)===(projectId||null));
     const nn={id,kind:'page',title:'',icon:'',cover:'',parentId,
-      sort:sibs.length,blocks:[{id:nid(),type:'text',html:''}],...extra};
+      sort:sibs.length,blocks:[{id:nid(),type:'text',html:''}],...extra,
+      ...(projectId?{projectId}:{})};
     setNodes(n=>({...n,[id]:nn}));
     return id;
   };
@@ -2106,13 +2399,13 @@ function Workspace(){
     }
     return {};
   };
-  const addTop=kind=>{const id=addNode(null,kindExtra(kind));openPage(id);};
+  const addTop=(kind,projectId)=>{const id=addNode(null,{...kindExtra(kind),...(projectId?{projectId}:{})});openPage(id);};
   const addChild=(parentId,kind)=>{const id=addNode(parentId,kindExtra(kind));setExpanded(e=>({...e,[parentId]:true}));openPage(id);};
   const createChild=(parentId,kind)=>addNode(parentId,kindExtra(kind)); // for subpage blocks (no nav)
-  const addFolder=parentId=>{
+  const addFolder=(parentId,projectId)=>{
     const name=prompt('Folder name','New folder');
     if(name===null) return;
-    addNode(parentId||null,{kind:'folder',title:name.trim()||'New folder',blocks:[]});
+    addNode(parentId||null,{kind:'folder',title:name.trim()||'New folder',blocks:[],...(projectId?{projectId}:{})});
     if(parentId) setExpanded(e=>({...e,[parentId]:true}));
   };
   const registerExt=(name,ext)=>{
@@ -2164,8 +2457,8 @@ function Workspace(){
   };
   /* "New page" — the page is created empty, and the topbar immediately asks
      for its NAME (full file name, extension included), which decides the kind. */
-  const addNamedPage=parentId=>{
-    const id=addNode(parentId||null,{});
+  const addNamedPage=(parentId,projectId)=>{
+    const id=addNode(parentId||null,{...(projectId?{projectId}:{})});
     if(parentId) setExpanded(e=>({...e,[parentId]:true}));
     creatingRef.current=id;
     setPendingRename(id);
@@ -2203,7 +2496,24 @@ function Workspace(){
   const moveNode=(id,newParent)=>{
     if(id===newParent) return;
     let c=newParent;while(c){if(c===id) return;c=nodes[c]?nodes[c].parentId:null;}
-    updateNode(id,{parentId:newParent});
+    /* A drop across project sections re-homes the WHOLE subtree: a child must
+       live in the same folder as its parent, or the per-project split-on-save
+       would write parent and child into different folders and the move would
+       silently revert on the next load. */
+    const destPid=newParent?nodes[newParent]?.projectId:undefined;
+    if((nodes[id]?.projectId)!==destPid){
+      const acc=[];collectDesc(id,acc);
+      setNodes(n=>{
+        const m={...n};
+        acc.forEach(x=>{
+          const nn={...m[x]};
+          if(destPid) nn.projectId=destPid; else delete nn.projectId;
+          m[x]=nn;
+        });
+        m[id]={...m[id],parentId:newParent};
+        return m;
+      });
+    }else updateNode(id,{parentId:newParent});
     setExpanded(e=>({...e,[newParent]:true}));
   };
   const toggleFav=id=>setStore(s=>({...s,
@@ -2322,11 +2632,36 @@ function Workspace(){
     a.download=(n.title||'Untitled')+(withSubPages?'+sub-pages':'')+ext;a.click();
   };
 
-  const importPage=({title,blocks})=>{
+  /* An imported TEXT file keeps the kind the ImportModal derived from it (a
+     simple md page, or a file page); only identity and position are assigned
+     here. The modal accepts exactly the extensions the workspace already
+     stores as pages, so no custom file type ever needs registering. */
+  const importPage=spec=>{
     const id=nid();
-    const sort=Object.values(nodes).filter(n=>n.parentId===null&&!n.trashed).length;
-    setNodes(n=>({...n,[id]:{id,kind:'page',title:title||'Imported',icon:'',cover:'',
-      parentId:null,sort,blocks}}));
+    const sort=topSortFor(nodes);   // imports land in the main folder
+    setNodes(n=>({...n,[id]:{icon:'',cover:'',title:'Imported',...spec,
+      id,parentId:null,sort}}));
+    openPage(id);
+  };
+
+  /* Office documents are binary (ZIP-of-XML, or OLE2 for the legacy three), so
+     they cannot be a 'file' page — that content is written back as TEXT, which
+     would corrupt them. Instead the document goes into Upload/ byte-for-byte
+     via the existing binary-safe upload path, and the page keeps only a pointer
+     to it, rendered read-only by the built-in Office Viewer plugin. The bytes
+     are never rewritten: what you imported is what stays on disk. */
+  const importOfficeFile=async file=>{
+    const ext=(file.name.match(/\.([^.]+)$/)||[,''])[1].toLowerCase();
+    const rec=await uploadFile(file);
+    if(!rec?.localName&&store.active?.type!=='demo')
+      throw new Error('Could not store the document in this workspace’s Upload/ folder.');
+    const id=nid();
+    const sort=topSortFor(nodes);   // office imports land in the main folder
+    setNodes(n=>({...n,[id]:{id,kind:'plugin',plugin:'office-viewer',
+      title:file.name.replace(/\.[^/.]+$/,''),icon:OFFICE_ICONS[ext]||'📄',cover:'',
+      parentId:null,sort,
+      data:JSON.stringify({localName:rec.localName||'',uploadId:rec.id,
+        name:file.name,ext,size:file.size,type:file.type||''},null,2)}}));
     openPage(id);
   };
 
@@ -2448,7 +2783,9 @@ function Workspace(){
       pendingRename={pendingRename}
       pendingIsCreate={pendingRename!=null&&creatingRef.current===pendingRename}
       clearPendingRename={()=>setPendingRename(null)}
-      createFromTemplate={createFromTemplate} renderPageEditor={renderPageEditor}/>
+      createFromTemplate={createFromTemplate} renderPageEditor={renderPageEditor}
+      projects={store.projects} onAddProject={()=>setModal({type:'add-project'})}
+      onRemoveProject={removeProject}/>
     </AppLayout>
 
     {showTutorial&&
@@ -2464,9 +2801,20 @@ function Workspace(){
 
     {/* modals */}
     {modal&&modal.type==='import'&&
-      <ImportModal onImport={importPage} onClose={()=>setModal(null)}/>}
+      <ImportModal onImport={importPage} onImportOffice={importOfficeFile}
+        onClose={()=>setModal(null)}/>}
     {modal&&modal.type==='search'&&
       <SearchModal nodes={nodes} openPage={openPage} onClose={()=>setModal(null)}/>}
+    {modal&&modal.type==='add-project'&&
+      <ProjectModal projects={store.projects}
+        onAttach={attachProjectFolder}
+        onImport={importFolderIntoProject}
+        onNewWorkspace={async()=>{
+          setModal(null);
+          await flushCurrent();   // same guarantee as switchWorkspace/goHome
+          connectLocalExisting();
+        }}
+        onClose={()=>setModal(null)}/>}
     {modal&&modal.type==='create-workspace'&&
       <CreateWorkspaceModal keepDemo={activeWorkspace.type==='demo'}
         onLocalNew={connectLocalNew} onLocalExisting={connectLocalExisting}

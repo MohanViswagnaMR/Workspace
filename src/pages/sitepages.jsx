@@ -121,7 +121,7 @@ export function DocsPage({onBack,theme,onToggleTheme}){
             <li><b>Block editor</b> — text, headings, to-dos, lists, toggles, quotes, callouts, dividers, code, images and file attachments.</li>
             <li><b>Multi-view databases</b> — table, board, gallery, list and calendar.</li>
             <li><b>Nested pages, slash commands, search, favorites, trash &amp; archive, templates, dark mode and keyboard shortcuts.</b></li>
-            <li><b>Import</b> — bring in <code>.docx</code> files.</li>
+            <li><b>Import</b> — bring in Markdown, text/code and Office files, each stored exactly as it is.</li>
           </ul>
 
           <H id="quick-start">Quick start &amp; setup</H>
@@ -244,7 +244,7 @@ Welcome to your **connected workspace**.
             <div className="docs-card"><div className="docs-card-h">⭐ Favorites</div><p>Pin pages to a Favorites section at the top of the sidebar.</p></div>
             <div className="docs-card"><div className="docs-card-h">🗑️ Trash &amp; Archive</div><p>Deleted pages go to Trash (restore or purge); Archive hides pages you want to keep but not see. Both are full pages.</p></div>
             <div className="docs-card"><div className="docs-card-h">🧩 Templates</div><p>Reusable page starters, available as a dedicated Templates page.</p></div>
-            <div className="docs-card"><div className="docs-card-h">📥 Import</div><p>Bring in <code>.docx</code> documents — converted to blocks via mammoth.</p></div>
+            <div className="docs-card"><div className="docs-card-h">📥 Import</div><p>Bring in Markdown, text and code files, plus Word, Excel and PowerPoint documents — every file is stored <b>exactly as it is</b>, never converted.</p></div>
             <div className="docs-card"><div className="docs-card-h">📎 Storage</div><p>Browse every uploaded image and attachment in grid, gallery or list view.</p></div>
             <div className="docs-card"><div className="docs-card-h">🌙 Dark mode &amp; accents</div><p>Light/dark themes plus 7 accent colours (indigo, blue, ocean, forest, rose, sunset, violet). Default is dark + rose.</p></div>
             <div className="docs-card"><div className="docs-card-h">⌨️ Shortcuts</div><p>A full keyboard-driven flow — see the table below.</p></div>
@@ -289,6 +289,8 @@ Welcome to your **connected workspace**.
           <table className="docs-table"><thead><tr><th>Permission</th><th>Grants</th><th>Api</th></tr></thead><tbody>
             <tr><td><code>pages:read</code></td><td>See the id, title and kind of every live page in the workspace</td><td><code>api.listPages()</code></td></tr>
             <tr><td><code>pages:navigate</code></td><td>Navigate to another page</td><td><code>api.openPage(id)</code></td></tr>
+            <tr><td><code>files:read</code></td><td>Read the bytes of the document attached to <b>this</b> page (never any other file — the call takes no arguments)</td><td><code>api.readFile()</code> → <code>ArrayBuffer</code></td></tr>
+            <tr><td><code>files:write</code></td><td>Overwrite the document attached to <b>this</b> page, keeping its name</td><td><code>api.writeFile(bytes)</code></td></tr>
           </tbody></table>
           <p className="docs-p">No permission is needed for a plugin's own page —
             <code> data</code>/<code>setData</code> (its content), <code>node</code>
@@ -333,7 +335,7 @@ Welcome to your **connected workspace**.
             <tr><td>Storage</td><td>File System Access API · Google Drive API</td></tr>
             <tr><td>Frontmatter</td><td>js-yaml</td></tr>
             <tr><td>Icons</td><td>lucide-react</td></tr>
-            <tr><td>Import</td><td>mammoth (<code>.docx</code> → blocks)</td></tr>
+            <tr><td>Office files</td><td>none — OOXML read with the platform’s <code>DecompressionStream</code> + <code>DOMParser</code></td></tr>
           </tbody></table>
 
           <H id="deploy">Deployment</H>
@@ -441,7 +443,7 @@ export function AboutPage({onBack,theme,onToggleTheme,onDocs,onSelfHost}){
       A block editor (text, headings, to-dos, lists, toggles, quotes, callouts, code,
       images, files), infinite nested pages, multi-view databases (table, board,
       gallery, list, calendar), instant search, favorites, templates, trash &amp;
-      archive, dark mode, and <code>.docx</code> import. See the{' '}
+      archive, dark mode, and Word/Excel/PowerPoint viewing. See the{' '}
       <button type="button" className="home-demo-link" onClick={onDocs}>full documentation</button>.
     </p>
 
@@ -461,7 +463,7 @@ export function AboutPage({onBack,theme,onToggleTheme,onDocs,onSelfHost}){
       <tr><td>Storage</td><td>File System Access API · Google Drive API</td></tr>
       <tr><td>Frontmatter</td><td>js-yaml</td></tr>
       <tr><td>Icons</td><td>lucide-react</td></tr>
-      <tr><td>Import</td><td>mammoth (<code>.docx</code> → blocks)</td></tr>
+      <tr><td>Office files</td><td>none — OOXML read with the platform’s <code>DecompressionStream</code> + <code>DOMParser</code></td></tr>
     </tbody></table>
   </SitePage>;
 }
