@@ -16,7 +16,7 @@ import {
   Filter, ArrowUpDown, Sun, Moon, Menu, ChevronLeft, Maximize2,
   Share2, Users, Archive, Upload, LayoutDashboard, RotateCcw, Download,
   Monitor, CloudCheck, CloudUpload, Key, ExternalLink, Copy, Keyboard,
-  Cloud, HardDrive, Paperclip, Database, Eye, PanelRight, PanelLeftClose, LogOut, Unlink,
+  Cloud, HardDrive, Paperclip, Database, Eye, Pencil, PanelRight, PanelLeftClose, LogOut, Unlink,
   Puzzle, Info, FolderPlus, Folder, FolderOpen, Plug,
   Play,
 } from 'lucide-react';
@@ -37,7 +37,7 @@ const ICON_MAP = {
   'cloud-check': CloudCheck, 'cloud-upload': CloudUpload,
   key: Key, 'external-link': ExternalLink, copy: Copy, keyboard: Keyboard,
   cloud: Cloud, 'hard-drive': HardDrive,
-  paperclip: Paperclip, database: Database, eye: Eye, 'panel-right': PanelRight,
+  paperclip: Paperclip, database: Database, eye: Eye, edit: Pencil, 'panel-right': PanelRight,
   'panel-left-close': PanelLeftClose, puzzle: Puzzle, plug: Plug, info: Info, 'folder-plus': FolderPlus,
   folder: Folder, 'folder-open': FolderOpen,
   'log-out': LogOut, unlink: Unlink, play: Play,

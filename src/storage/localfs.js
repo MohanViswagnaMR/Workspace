@@ -25,12 +25,52 @@ const SPACE_DIR   = 'Space';
 const UPLOAD_DIR  = 'Upload';
 const TRASH_DIR   = 'trash';
 const ARCHIVE_DIR = 'archive';
-const PLUGIN_DIR  = 'plugins';
 
 /* ---------------------------------------------------------------- feature detect */
 export const isLocalFSSupported = () =>
   typeof window !== 'undefined' &&
   typeof window.showDirectoryPicker === 'function';
+
+/* Why local folders/files are unavailable here — null when they work.
+   { fixable, title, reason, steps?, copy? }: fixable problems come with the
+   steps to solve them; the rest say plainly that it is not supported and why.
+   `env` is injectable so the branches can be checked without a browser. */
+export function localFSProblem(env) {
+  const w = typeof window !== 'undefined' ? window : {};
+  const e = env || {
+    supported: isLocalFSSupported(),
+    secure: w.isSecureContext !== false,
+    framed: w.self !== w.top,
+    brave: !!w.navigator?.brave,
+    ua: w.navigator?.userAgent || '',
+  };
+  if (e.supported) return null;
+  if (!e.secure) return { fixable: true,
+    title: 'This page is not on a secure address',
+    reason: 'Browsers only let a website open your files when the page is on https:// or on localhost.',
+    steps: ['Open Workspace from an address that starts with https://',
+      'Or, when running it yourself, use http://localhost instead of an IP address'] };
+  if (e.framed) return { fixable: true,
+    title: 'Workspace is running inside another page',
+    reason: 'Browsers block the folder and file pickers for a page that is embedded in a different site.',
+    steps: ['Open Workspace in its own browser tab'] };
+  if (e.brave) return { fixable: true, copy: 'brave://flags/#file-system-access-api',
+    title: 'Brave has file access switched off',
+    reason: 'Brave turns off the File System Access feature by default. Workspace needs it to read and save your files where they are.',
+    steps: ['Click this address to copy it, then paste it in a new tab: brave://flags/#file-system-access-api',
+      'Set “File System Access API” to Enabled',
+      'Click Relaunch at the bottom of that page',
+      'Come back here — Open folder and Open file will work'] };
+  if (/Firefox\//.test(e.ua)) return { fixable: false,
+    title: 'Firefox can’t open folders and files in place',
+    reason: 'Firefox has not built the File System Access feature and has no setting to turn it on. Use Chrome or Edge for files on your computer; Google Drive works here.' };
+  if (/Safari\//.test(e.ua) && !/Chrom(e|ium)|Edg\//.test(e.ua)) return { fixable: false,
+    title: 'Safari can’t open folders and files in place',
+    reason: 'Safari does not let a website open a folder or save back to a file on your computer, and has no setting for it. Use Chrome or Edge for files on your computer; Google Drive works here.' };
+  return { fixable: false,
+    title: 'This browser can’t open folders and files in place',
+    reason: 'It does not have the File System Access feature (phone and tablet browsers usually don’t). Use Chrome or Edge on a computer; Google Drive works here.' };
+}
 
 /* ---------------------------------------------------------------- IndexedDB tiny wrapper */
 let _dbPromise = null;
@@ -120,14 +160,16 @@ async function _dir(root, parts, create) {
   for (const p of parts) h = await h.getDirectoryHandle(p, { create });
   return h;
 }
+async function _writeHandle(fh, data) {
+  const w = await fh.createWritable();
+  await w.write(data);
+  await w.close();
+}
 async function _writeFileAtPath(root, path, text) {
   const parts = path.split('/');
   const name = parts.pop();
   const dir = await _dir(root, parts, true);
-  const fh = await dir.getFileHandle(name, { create: true });
-  const w = await fh.createWritable();
-  await w.write(text);
-  await w.close();
+  await _writeHandle(await dir.getFileHandle(name, { create: true }), text);
 }
 async function _deleteFileAtPath(root, path) {
   const parts = path.split('/');
@@ -200,26 +242,42 @@ export async function relinkAndRegisterDirectory(wsId) {
   const picked = await window.showDirectoryPicker({ id: 'workspace-ws', mode: 'readwrite', startIn: 'documents' });
   const located = await _locateWorkspaceDir(picked);
   const dirHandle = located || picked;
-  const record = { id: wsId, name: dirHandle.name, dirName: dirHandle.name, handle: dirHandle, createdAt: Date.now() };
+  const record = { id: wsId, name: dirHandle.name, dirName: dirHandle.name, handle: dirHandle, createdAt: Date.now(), raw: !located };
   await idbPut(record);
   return { ...record, foundFile: !!located };
 }
 
-/* Connect an EXISTING workspace folder as a new workspace WITHOUT writing
-   anything — reads its tree straight away while we hold the located handle. */
+/* Open ANY existing folder WITHOUT writing anything. The picked folder itself
+   is what opens: with a Space/ sub-folder it is a workspace, otherwise it is a
+   plain ("raw") folder whose own files are the pages. The record remembers
+   which, so every later read/write of this id goes the right way. */
 export async function openExistingDirectory(wsId) {
   if (!isLocalFSSupported())
     throw new Error('File System Access API is not supported in this browser.');
   const picked = await window.showDirectoryPicker({ id: 'workspace-ws', mode: 'readwrite', startIn: 'documents' });
-  const located = await _locateWorkspaceDir(picked);
-  const dirHandle = located || picked;
-  await idbPut({ id: wsId, name: dirHandle.name, dirName: dirHandle.name, handle: dirHandle, createdAt: Date.now() });
+  const dirHandle = picked;
+  const isWs = await _looksLikeWorkspace(picked);
+  await idbPut({ id: wsId, name: dirHandle.name, dirName: dirHandle.name, handle: dirHandle, createdAt: Date.now(), raw: !isWs });
 
   let data = null;
-  if (located) {
-    try { data = await _readTreeFromHandle(wsId, dirHandle); } catch (e) { console.warn('[localfs] openExisting read failed:', e); }
+  try { data = isWs ? await _readTreeFromHandle(wsId, dirHandle) : await readRawProjectTree(wsId); }
+  catch (e) { console.warn('[localfs] openExisting read failed:', e); }
+  return { dirName: dirHandle.name, name: dirHandle.name, handle: dirHandle, foundFile: isWs, raw: !isWs, data };
+}
+
+/* Open ONE file, no folder. It is stored like a plain folder whose handle is
+   the file itself (raw readers/writers below branch on handle.kind), so it
+   reopens from the workspace list like anything else. Opening the same file
+   again reuses its record instead of listing it twice. */
+export async function openSingleFile(wsId) {
+  if (typeof window.showOpenFilePicker !== 'function')
+    throw new Error('Opening files is not supported in this browser.');
+  const [fh] = await window.showOpenFilePicker({ id: 'workspace-file' });
+  for (const r of await idbGetAll()) {
+    if (r.handle?.kind === 'file' && await r.handle.isSameEntry(fh).catch(() => false)) { wsId = r.id; break; }
   }
-  return { dirName: dirHandle.name, name: dirHandle.name, handle: dirHandle, foundFile: !!located, data };
+  await idbPut({ id: wsId, name: fh.name, dirName: fh.name, handle: fh, createdAt: Date.now(), raw: true });
+  return { id: wsId, name: fh.name, data: await readRawProjectTree(wsId) };
 }
 
 /* ================================================================ index / records */
@@ -348,62 +406,12 @@ async function _readTreeFromHandle(id, root) {
   return { nodes, favorites, currentId, uploads, info };
 }
 
-/* ================================================================ plugins */
-/* Read plugins/<name>/* from a local workspace folder. Each direct child
-   directory of plugins/ is one plugin: every text file inside it (one level,
-   .json/.js/.jsx/.css/.md) is returned as { name → text }. Interpretation
-   (manifest parsing, compiling, consent) happens in plugins.jsx — this
-   function only reads bytes. Returns [] when there is no plugins/ folder. */
-const PLUGIN_FILE_RE = /\.(json|jsx?|css|md)$/i;
-export async function readLocalPlugins(wsId) {
-  const rec = await idbGet(wsId);
-  if (!rec) return [];
-  if (!(await verifyPermission(rec.handle, false))) return [];
-  let dir;
-  try { dir = await rec.handle.getDirectoryHandle(PLUGIN_DIR); } catch { return []; }
-  const out = [];
-  for await (const [name, handle] of dir.entries()) {
-    if (handle.kind !== 'directory') continue;
-    const files = {};
-    try {
-      for await (const [fname, fh] of handle.entries()) {
-        if (fh.kind !== 'file' || !PLUGIN_FILE_RE.test(fname)) continue;
-        files[fname] = await (await fh.getFile()).text();
-      }
-    } catch (_) { continue; }
-    if (Object.keys(files).length) out.push({ id: name, files });
-  }
-  return out;
-}
-
-/* Write a plugin's files into plugins/<pluginId>/ (installing from GitHub). */
-export async function writeLocalPlugin(wsId, pluginId, files) {
-  const rec = await idbGet(wsId);
-  if (!rec) throw new Error('Workspace not found');
-  if (!(await verifyPermission(rec.handle, true))) throw new Error('Permission to write the workspace folder was denied.');
-  const dir = await _dir(rec.handle, [PLUGIN_DIR, pluginId], true);
-  for (const [name, text] of Object.entries(files)) {
-    const fh = await dir.getFileHandle(name, { create: true });
-    const w = await fh.createWritable();
-    await w.write(text);
-    await w.close();
-  }
-}
-
-/* Remove a plugin's folder (plugins/<id>/) from a local workspace. */
-export async function deleteLocalPlugin(wsId, pluginId) {
-  const rec = await idbGet(wsId);
-  if (!rec) throw new Error('Workspace not found');
-  if (!(await verifyPermission(rec.handle, true))) throw new Error('Permission to write the workspace folder was denied.');
-  const dir = await rec.handle.getDirectoryHandle(PLUGIN_DIR);
-  await dir.removeEntry(pluginId, { recursive: true });
-}
-
 /* Read a local workspace's full tree → { nodes, favorites, currentId, uploads }.
    Returns null if the folder has no Space/ yet (brand-new). Throws on denied. */
 export async function readWorkspaceTree(id) {
   const rec = await idbGet(id);
   if (!rec) throw new Error('Local workspace record not found in IndexedDB');
+  if (rec.raw) return readRawProjectTree(id);   // a plain folder opened as-is
   if (!(await verifyPermission(rec.handle, false))) throw new Error('Permission denied');
   return _readTreeFromHandle(id, rec.handle);
 }
@@ -414,24 +422,79 @@ export async function readWorkspaceTree(id) {
    pages. Reading maps the real tree 1:1: directories → folder nodes, .md
    files → pages (frontmatter written by this app restores its true kind;
    everything else stays verbatim markdown), other text files → file pages.
-   Binary files and oversized files are skipped (v1 shows text only).
+   Opening a folder only LISTS it: every file starts as a { lazy:true } node
+   with no content, so a folder of 15,000 files opens at once. loadRawNode()
+   reads one file the first time it is opened. Binary and oversized files
+   become { binary:true } nodes with no data, shown through readRawFile().
+   writeRawProject() never writes a lazy or binary node.
 
    Writing back NEVER restructures the folder: each node remembers the disk
-   path it came from (sticky — an in-app rename does not rename the file),
-   and only changed content is rewritten. Pages created in-app get a path
-   under their parent folder on first save. Nothing on disk is ever deleted:
-   trashing a page only hides it, so it reappears on the next load. */
-const _rawCache = {};   // id -> { contentByPath: {path: lastText}, pathById: {nodeId: path} }
-const RAW_SKIP = /^(\.|node_modules$|dist$|build$|out$|__pycache__$|venv$)/;
-const RAW_MAX_FILE = 1024 * 1024;   // 1 MB — bigger files are skipped
+   path it came from and only changed content is rewritten. Renaming a file
+   in the app renames the real file (folders keep their name). A file created
+   in the app gets a path under its parent folder on first save, never one
+   that is already taken. Nothing on disk is ever deleted: trashing a file
+   only hides it, so it reappears on the next load. */
+const _rawCache = {};   // id -> { contentByPath: {path: lastText}, pathById: {nodeId: path}, nameById: {nodeId: name on disk} }
+const _safe = s => (s || 'Untitled').replace(/[\/\\:*?"<>|]/g, ' ').trim() || 'Untitled';
+/* the file name a node has on disk: files and folders are named as shown,
+   notes/markdown pages get .md */
+const _rawName = n => n.kind === 'file' || n.kind === 'folder' ? _safe(n.title) : _safe(n.title) + '.md';
+/* hidden files plus the dependency/cache folders that hold tens of thousands of
+   machine-made files — everything else in the folder is listed */
+const RAW_SKIP = /^(\.|node_modules$|__pycache__$|venv$)/;
+const RAW_MAX_FILE = 1024 * 1024;   // 1 MB — bigger files are view-only
+/* Never treat these as text, even when their first bytes happen to hold no
+   NUL (a small PDF often doesn't) — editing one as text would corrupt it. */
+const RAW_BINARY_EXT = /^(pdf|png|jpe?g|gif|webp|bmp|ico|avif|heic|tiff?|mp3|wav|ogg|m4a|flac|aac|mp4|m4v|mov|webm|mkv|avi|zip|gz|tgz|bz2|xz|tar|7z|rar|docx?|xlsx?|pptx?|odt|ods|odp|epub|woff2?|ttf|otf|exe|dll|dmg|bin|iso|sqlite|db|class|jar|wasm|pyc)$/;
 const _rid = () => 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
-export async function readRawProjectTree(id) {
+/* One real file → its node. `text` is null for a binary/oversized file (the
+   node is then { binary:true } with no data). Returns null if unreadable. */
+async function _rawFileNode(fh, parentId, sort) {
+  const ext = (fh.name.match(/\.([^.]+)$/)?.[1] || '').toLowerCase();
+  let text = null, size = 0;
+  try {
+    const f = await fh.getFile();
+    size = f.size;
+    // sniff the head first, so a binary is never read into memory whole
+    if (size <= RAW_MAX_FILE && !RAW_BINARY_EXT.test(ext)
+        && !(await f.slice(0, 2048).text()).includes('\u0000')) text = await f.text();
+  } catch (_) { return null; }
+  let node;
+  if (text === null) {
+    node = { id: _rid(), kind: 'file', title: fh.name, ext, plugin: '',
+      icon: '', cover: '', parentId, sort, binary: true, size };
+  } else if (ext === 'md' || ext === 'markdown') {
+    // markdownToNode restores pages this app wrote (frontmatter) as their
+    // true kind with a STABLE id; plain markdown stays verbatim 'md'
+    node = markdownToNode(text, { fallbackTitle: fh.name.replace(/\.[^.]+$/, '') }).node;
+    node.parentId = parentId;   // structure comes from the real folders
+    node.sort = sort;
+  } else {
+    node = { id: _rid(), kind: 'file', title: fh.name, ext, plugin: '',
+      icon: '', cover: '', parentId, sort, data: text };
+  }
+  return { node, text };
+}
+
+export async function readRawProjectTree(id, { eager = false } = {}) {
   const rec = await idbGet(id);
   if (!rec) throw new Error('Project folder record not found in IndexedDB');
+  if (rec.handle.kind === 'file') {   // a single file opened on its own
+    if (!(await verifyPermission(rec.handle, false))) throw new Error('Permission denied');
+    const r = await _rawFileNode(rec.handle, null, 0);
+    if (!r) throw new Error('Could not read the file.');
+    // ask for write access now, while the click is still fresh — but only for
+    // files that can actually be edited (text, and Word via the Office Viewer)
+    if ((r.text !== null || r.node.ext === 'docx') && !(await verifyPermission(rec.handle, true)))
+      throw new Error('Permission denied');
+    _rawCache[id] = { contentByPath: r.text === null ? {} : { [rec.handle.name]: r.text },
+      pathById: { [r.node.id]: rec.handle.name }, nameById: { [r.node.id]: _rawName(r.node) } };
+    return { nodes: { [r.node.id]: r.node }, currentId: r.node.id, favorites: [], uploads: [], info: {}, raw: true };
+  }
   if (!(await verifyPermission(rec.handle, true))) throw new Error('Permission denied');
   const nodes = {};
-  const contentByPath = {}, pathById = {};
+  const contentByPath = {}, pathById = {}, nameById = {};
   const walk = async (dir, rel, parentId) => {
     const entries = [];
     try { for await (const e of dir.values()) entries.push(e); } catch (_) { return; }
@@ -441,43 +504,73 @@ export async function readRawProjectTree(id) {
     for (const e of entries) {
       if (RAW_SKIP.test(e.name)) continue;
       const p = rel ? rel + '/' + e.name : e.name;
-      if (e.kind === 'directory') {
-        const id2 = _rid();
-        nodes[id2] = { id: id2, kind: 'folder', title: e.name, icon: '', cover: '',
-          parentId, sort: sort++, blocks: [] };
-        pathById[id2] = p;
-        await walk(e, p, id2);
-        continue;
-      }
-      let text = null;
-      try {
-        const f = await e.getFile();
-        if (f.size <= RAW_MAX_FILE) {
-          text = await f.text();
-          if (text.slice(0, 2000).includes('\u0000')) text = null;   // binary
-        }
-      } catch (_) {}
-      if (text === null) continue;
-      const ext = (e.name.match(/\.([^.]+)$/)?.[1] || '').toLowerCase();
       let node;
-      if (ext === 'md' || ext === 'markdown') {
-        // markdownToNode restores pages this app wrote (frontmatter) as their
-        // true kind with a STABLE id; plain markdown stays verbatim 'md'
-        node = markdownToNode(text, { fallbackTitle: e.name.replace(/\.[^.]+$/, '') }).node;
-        node.parentId = parentId;   // structure comes from the real folders
-        node.sort = sort++;
-      } else {
-        node = { id: _rid(), kind: 'file', title: e.name, ext, plugin: '',
-          icon: '', cover: '', parentId, sort: sort++, data: text };
+      if (e.kind === 'directory') {
+        node = { id: _rid(), kind: 'folder', title: e.name, icon: '', cover: '',
+          parentId, sort: sort++, blocks: [] };
+      } else if (eager) {           // import: the content is needed right now
+        const r = await _rawFileNode(e, parentId, sort);
+        if (!r) continue;
+        sort++;
+        node = r.node;
+        if (r.text !== null) contentByPath[p] = r.text;
+      } else {                      // listing only — loadRawNode() fills it in on open
+        const ext = (e.name.match(/\.([^.]+)$/)?.[1] || '').toLowerCase();
+        node = ext === 'md' || ext === 'markdown'
+          ? { id: _rid(), kind: 'md', title: e.name.replace(/\.[^.]+$/, ''), md: '',
+              icon: '', cover: '', parentId, sort: sort++, lazy: true }
+          : { id: _rid(), kind: 'file', title: e.name, ext, plugin: '',
+              icon: '', cover: '', parentId, sort: sort++, lazy: true };
       }
       nodes[node.id] = node;
       pathById[node.id] = p;
-      contentByPath[p] = text;
+      nameById[node.id] = _rawName(node);
+      if (e.kind === 'directory') await walk(e, p, node.id);
     }
   };
   await walk(rec.handle, '', null);
-  _rawCache[id] = { contentByPath, pathById };
+  _rawCache[id] = { contentByPath, pathById, nameById };
   return { nodes, favorites: [], uploads: [], info: {}, raw: true };
+}
+
+/* Read ONE listed file the first time it is opened → the fields to merge into
+   its node. The node keeps its id and place in the tree; it stops being lazy. */
+export async function loadRawNode(id, node) {
+  const cache = _rawCache[id];
+  const fh = await _rawFileHandle(id, node.id);
+  const r = await _rawFileNode(fh, node.parentId, node.sort);
+  if (!r) throw new Error('This file could not be read.');
+  if (r.text !== null) cache.contentByPath[cache.pathById[node.id]] = r.text;
+  const patch = { ...r.node, id: node.id, parentId: node.parentId, sort: node.sort, lazy: false };
+  // images/attachments on a notes page live in the folder's Upload/ — give
+  // each block a fresh blob URL (the saved file only holds the file name)
+  if (patch.blocks) {
+    const map = {};
+    const collect = bs => (bs || []).forEach(b => { if (b.localName) map[b.localName] = ''; collect(b.children); });
+    collect(patch.blocks);
+    for (const name of Object.keys(map)) map[name] = (await readLocalUploadURL(id, name))?.url;
+    patch.blocks = _hydrateBlocks(patch.blocks, map);
+  }
+  cache.nameById[node.id] = _rawName(patch);   // a title from the file's own frontmatter is not a rename
+  return patch;
+}
+
+/* The real file behind a raw-folder node — how binary files (never held in
+   the store) are viewed, and how an edited document is saved back in place. */
+async function _rawFileHandle(id, nodeId) {
+  const rec = await idbGet(id);
+  const p = _rawCache[id]?.pathById[nodeId];
+  if (!rec || !p) throw new Error('This file is no longer available in the folder.');
+  if (rec.handle.kind === 'file') return rec.handle;
+  const parts = p.split('/');
+  const name = parts.pop();
+  return (await _dir(rec.handle, parts, false)).getFileHandle(name);
+}
+export async function readRawFile(id, nodeId) {
+  return (await _rawFileHandle(id, nodeId)).getFile();
+}
+export async function writeRawFile(id, nodeId, blob) {
+  await _writeHandle(await _rawFileHandle(id, nodeId), blob);
 }
 
 /* When the store merge re-keys colliding node ids, the sticky paths must
@@ -494,42 +587,123 @@ export function remapRawProjectIds(id, idMap) {
   }
 }
 
-/* Write ONLY what changed back into a raw project's real files. */
-export async function writeRawProject(id, nodesMap) {
+/* Rename a file in place. move() where the browser has it; otherwise copy the
+   bytes to the new name and remove the old one. */
+async function _renameFile(root, from, to) {
+  const parts = from.split('/');
+  const name = parts.pop();
+  const dir = await _dir(root, parts, false);
+  const fh = await dir.getFileHandle(name);
+  const toName = to.split('/').pop();
+  if (typeof fh.move === 'function') {
+    try { await fh.move(toName); return; } catch (_) { /* fall through to copy */ }
+  }
+  await _writeHandle(await dir.getFileHandle(toName, { create: true }), await fh.getFile());
+  await dir.removeEntry(name);
+}
+
+/* Write ONLY what changed back into a raw project's real files. One write at a
+   time per folder: two overlapping saves could otherwise hand the same new
+   path to two different files. */
+const _rawQueue = {};
+export function writeRawProject(id, nodesMap) {
+  const run = () => _writeRawProject(id, nodesMap);
+  return (_rawQueue[id] = (_rawQueue[id] || Promise.resolve()).then(run, run));
+}
+async function _writeRawProject(id, nodesMap) {
   try {
     const rec = await idbGet(id);
     if (!rec) return false;
-    if (!(await verifyPermission(rec.handle, true))) return false;
-    const cache = _rawCache[id] || (_rawCache[id] = { contentByPath: {}, pathById: {} });
-    const safe = s => (s || 'Untitled').replace(/[\/\\:*?"<>|]/g, ' ').trim() || 'Untitled';
-    const nameOf = n => n.kind === 'file' ? safe(n.title)
-      : n.kind === 'folder' ? safe(n.title)
-      : safe(n.title) + '.md';
+    const root = rec.handle;
+    const single = root.kind === 'file';
+    // write access is checked only when there IS something to write, so a
+    // view-only file (a PDF opened on its own) never triggers a prompt
+    let ok;
+    const allowed = async () => ok ??= await verifyPermission(root, true);
+    const cache = _rawCache[id] || (_rawCache[id] = { contentByPath: {}, pathById: {}, nameById: {} });
+    cache.nameById = cache.nameById || {};
     const contentOf = n => n.kind === 'md' ? (n.md || '')
       : n.kind === 'file' ? (n.data || '')
       : n.kind === 'folder' ? null
       : nodeToMarkdown(n);   // smart pages round-trip via their frontmatter
-    /* sticky path: assigned once (at load, or on a new node's first save) */
-    const pathFor = n => {
-      if (cache.pathById[n.id]) return cache.pathById[n.id];
-      const parent = n.parentId ? nodesMap[n.parentId] : null;
-      const dir = parent ? pathFor(parent) : '';
-      cache.pathById[n.id] = (dir ? dir + '/' : '') + nameOf(n);
-      return cache.pathById[n.id];
+
+    if (single) {   // a file opened on its own: only that file, only its content
+      for (const n of Object.values(nodesMap)) {
+        if (n.trashed || n.binary || n.lazy || !cache.pathById[n.id]) continue;
+        const content = contentOf(n);
+        if (content == null || cache.contentByPath[root.name] === content) continue;
+        if (!(await allowed())) return false;
+        await _writeHandle(root, content);
+        cache.contentByPath[root.name] = content;
+      }
+      return true;
+    }
+
+    const onDisk = async p => {
+      const parts = p.split('/');
+      const name = parts.pop();
+      let dir;
+      try { dir = await _dir(root, parts, false); } catch (_) { return false; }
+      try { await dir.getFileHandle(name); return true; }
+      catch (e) { if (e.name === 'TypeMismatchError') return true; }
+      try { await dir.getDirectoryHandle(name); return true; }
+      catch (e) { return e.name === 'TypeMismatchError'; }
     };
+    /* a path nothing else uses: "notes.txt" → "notes (2).txt". Checked against
+       the files this app knows AND the disk, so nothing is ever overwritten. */
+    const taken = new Set(Object.values(cache.pathById));
+    const unique = async want => {
+      const m = want.match(/^(.*?)(\.[^./]+)?$/);
+      let p = want;
+      for (let i = 2; taken.has(p) || await onDisk(p); i++) p = `${m[1]} (${i})${m[2] || ''}`;
+      taken.add(p);
+      return p;
+    };
+    /* a node's path — assigned (and, for a folder, created) on its first save */
+    const ensure = async n => {
+      if (cache.pathById[n.id]) return cache.pathById[n.id];
+      const par = n.parentId ? nodesMap[n.parentId] : null;
+      const pp = par ? await ensure(par) : '';
+      // a file cannot hold files: a child of one lands beside it
+      const dir = !par ? '' : par.kind === 'folder' ? pp : pp.split('/').slice(0, -1).join('/');
+      const p = await unique((dir ? dir + '/' : '') + _rawName(n));
+      cache.pathById[n.id] = p;
+      cache.nameById[n.id] = _rawName(n);
+      if (n.kind === 'folder') await _dir(root, p.split('/'), true);
+      return p;
+    };
+
     for (const n of Object.values(nodesMap)) {
       if (n.trashed || n.archived) continue;
-      if (n.kind === 'folder') {
-        const isNew = !cache.pathById[n.id];
-        const p = pathFor(n);
-        if (isNew) await _dir(rec.handle, p.split('/'), true);
-        continue;
+      let p = cache.pathById[n.id];
+      // renamed in the app → rename the real file (folders keep their name)
+      if (p && n.kind !== 'folder' && cache.nameById[n.id] && _rawName(n) !== cache.nameById[n.id]) {
+        if (!(await allowed())) return false;
+        const dir = p.split('/').slice(0, -1).join('/');
+        taken.delete(p);
+        const np = await unique((dir ? dir + '/' : '') + _rawName(n));
+        await _renameFile(root, p, np);
+        cache.pathById[n.id] = np;
+        cache.nameById[n.id] = _rawName(n);
+        if (p in cache.contentByPath) { cache.contentByPath[np] = cache.contentByPath[p]; delete cache.contentByPath[p]; }
+        p = np;
       }
+      if (n.lazy || n.binary) continue;   // never loaded → never rewritten (data is empty)
+      if (!p) {
+        // just created and still nameless + empty: wait, so naming it does not
+        // leave a stray "Untitled" file behind
+        const empty = n.kind === 'md' ? !n.md : n.kind === 'file' ? !n.data
+          : n.kind === 'folder' ? false
+          : !(n.blocks || []).some(b => b.type !== 'text' || (b.html || '').replace(/<[^>]*>/g, '').trim());
+        if (n.unnamed && empty) continue;
+        if (!(await allowed())) return false;
+        p = await ensure(n);
+      }
+      if (n.kind === 'folder') continue;
       const content = contentOf(n);
-      if (content == null) continue;
-      const p = pathFor(n);
-      if (cache.contentByPath[p] === content) continue;
-      await _writeFileAtPath(rec.handle, p, content);
+      if (content == null || cache.contentByPath[p] === content) continue;
+      if (!(await allowed())) return false;
+      await _writeFileAtPath(root, p, content);
       cache.contentByPath[p] = content;
     }
     return true;
@@ -549,6 +723,8 @@ async function _doWriteTree(id, store) {
   try {
     const rec = await idbGet(id);
     if (!rec) return;
+    // a plain folder is never given the Space/ layout — content-only writes
+    if (rec.raw) { await writeRawProject(id, store.nodes); return; }
     if (!(await verifyPermission(rec.handle, true))) return;
     const root = rec.handle;
 

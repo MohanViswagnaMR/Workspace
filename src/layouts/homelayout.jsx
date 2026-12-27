@@ -1,7 +1,9 @@
 /* =========================================================================
-   homelayout.jsx — the HOME LAYOUT (Notion-style chrome)
+   homelayout.jsx — THE SHELL (the one and only app layout)
    -------------------------------------------------------------------------
-   The default app shell around the editors, extracted from workspace.jsx:
+   File tree on the left, open files as TABS across the top, the top bar
+   (crumbs, Read / Edit, save state) and the file in the middle.
+   The app shell around the editors, extracted from workspace.jsx:
    workspace switcher + sidebar tree, the topbar (crumbs, inline rename,
    storage badge), and the built-in full pages — Storage, Dashboard, Trash,
    Archive and Templates. The default-exported HomeLayout renders it all
@@ -13,7 +15,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Eye, HardDrive, Plus, Home } from 'lucide-react';
 import {
   cx, fmtBytes, fmtShortcut,
-  DASH_ID, STORAGE_ID, TRASH_ID, ARCHIVE_ID, TEMPLATES_ID,
+  DASH_ID, TRASH_ID, ARCHIVE_ID, TEMPLATES_ID,
   Ic, NodeMark, FolderMark,
   Popup, FILE_ICON, fileAccentColor, ContextMenu, FilePreviewModal,
 } from '../views/smart.jsx';
@@ -32,7 +34,7 @@ function WorkspaceSwitcher({workspaces,activeId,onSwitch,onCreate,onDelete,onRec
   const localSupported=isLocalFSSupported();
   return <Popup rect={rect} onClose={onClose} width={300}>
     <div className="menu">
-      <div className="menu-h">Switch workspace</div>
+      <div className="menu-h">Switch to</div>
       {(workspaces||[]).map(ws=>{
         const isLocal=ws.type==='local';
         const isDemo=ws.type==='demo';
@@ -66,7 +68,7 @@ function WorkspaceSwitcher({workspaces,activeId,onSwitch,onCreate,onDelete,onRec
             {ws.id===activeId&&<Ic n="check" style={{width:14,height:14,color:'var(--accent)',flexShrink:0}}/>}
           </div>
           {!isDemo&&<button className="icon-btn" style={{width:22,height:22,flexShrink:0,marginLeft:4}}
-            title={isLocal?'Remove local workspace from list (files are not deleted)':'Remove Drive workspace from list (folder is not deleted)'}
+            title="Remove from this list (nothing is deleted)"
             onMouseDown={e=>{e.preventDefault();e.stopPropagation();onDelete(ws.id);onClose();}}>
             <Ic n="trash" style={{width:12,height:12,color:'#d44c47'}}/>
           </button>}
@@ -75,61 +77,61 @@ function WorkspaceSwitcher({workspaces,activeId,onSwitch,onCreate,onDelete,onRec
       <div className="menu-sep"/>
       <div className="mi" onMouseDown={e=>{e.preventDefault();onCreate();onClose();}}>
         <div className="mi-ic"><Ic n="plus" style={{width:15,height:15}}/></div>
-        <div className="mi-tx">Connect a workspace…</div>
+        <div className="mi-tx">Create or connect…</div>
       </div>
     </div>
   </Popup>;
 }
 
 function TreeItem({node,childrenMap,depth,currentId,expanded,toggleExp,openPage,addChild,
-  addFolder,trashNode,archiveNode,onDrop,setModal,favorites,toggleFav,duplicate,exportPage,renameNode}){
+  addFolder,trashNode,onDrop,setModal,duplicate,exportPage,renameNode,raw}){
+  // in a plain folder a file is a real file on disk — only folders hold things
+  const canHold=!raw||node.kind==='folder';
   const kids=childrenMap[node.id]||[];
   const hasKids=kids.length>0;
   const isFolder=node.kind==='folder';
   const isOpen=expanded[node.id];
   const [dragOver,setDragOver]=React.useState(false);
   const [ctxMenu,setCtxMenu]=React.useState(null);
-  const isFav=(favorites||[]).includes(node.id);
-  const isRoot=!node.parentId;
 
   function openCtx(e){
     e.preventDefault();e.stopPropagation();
     setCtxMenu({x:e.clientX,y:e.clientY});
   }
 
+  const hide=raw?'Hide (stays on disk)':'Move to Trash';
   const ctxItems=isFolder?[
     {header:'Folder'},
-    {label:'Rename',action:()=>{
+    ...(raw?[]:[{label:'Rename',action:()=>{
       const t=prompt('Rename',node.title||'');
       if(t!==null&&t.trim()!=='') renameNode&&renameNode(node.id,t.trim());
     }},
+    {sep:true}]),
+    {label:'New notes page inside',action:()=>{toggleExp(node.id,true);addChild(node.id);}},
+    {label:'New Markdown file inside',action:()=>{toggleExp(node.id,true);addChild(node.id,'md');}},
+    {label:'New folder inside',action:()=>addFolder&&addFolder(node.id)},
     {sep:true},
-    {label:'Add page inside',action:()=>{toggleExp(node.id,true);addChild(node.id);}},
-    {label:'Add Markdown page inside',action:()=>{toggleExp(node.id,true);addChild(node.id,'md');}},
-    {label:'Add folder inside',action:()=>addFolder&&addFolder(node.id)},
-    {sep:true},
-    {label:'Archive',action:()=>archiveNode&&archiveNode(node.id)},
-    {label:'Move to Trash',action:()=>trashNode&&trashNode(node.id),danger:true},
+    {label:hide,action:()=>trashNode&&trashNode(node.id),danger:true},
   ]:[
-    {header: node.kind==='database'?'Database':node.kind==='md'?'Markdown page'
-      :node.kind==='plugin'?'Plugin page':node.kind==='file'?'File':'Page'},
+    {header: node.kind==='database'?'Database':node.kind==='md'?'Markdown file'
+      :node.kind==='plugin'?'Document':node.kind==='file'?'File':'Notes page'},
     {label:'Open',action:()=>openPage(node.id)},
     {label:'Rename',action:()=>{
       const t=prompt('Rename',node.title||'');
       if(t!==null&&t.trim()!=='') renameNode&&renameNode(node.id,t.trim());
     }},
     {sep:true},
-    {label:'Add sub-page',action:()=>{toggleExp(node.id,true);addChild(node.id);}},
-    {label:'Add Markdown sub-page',action:()=>{toggleExp(node.id,true);addChild(node.id,'md');}},
-    {label:'Add folder inside',action:()=>addFolder&&addFolder(node.id)},
-    {label:'Duplicate',action:()=>duplicate&&duplicate(node.id)},
-    {label:'Export as Markdown',action:()=>exportPage&&exportPage(node.id)},
+    ...(canHold?[
+      {label:'New notes page inside',action:()=>{toggleExp(node.id,true);addChild(node.id);}},
+      {label:'New Markdown file inside',action:()=>{toggleExp(node.id,true);addChild(node.id,'md');}},
+      {label:'New folder inside',action:()=>addFolder&&addFolder(node.id)},
+    ]:[]),
+    ...(node.lazy||node.binary?[]:[
+      {label:'Duplicate',action:()=>duplicate&&duplicate(node.id)},
+      {label:'Export as Markdown',action:()=>exportPage&&exportPage(node.id)},
+    ]),
     {sep:true},
-    {label:isFav?'Remove from Favorites':'Add to Favorites',action:()=>toggleFav&&toggleFav(node.id)},
-    {label:'Copy link',action:()=>navigator.clipboard?.writeText(window.location.href+'#'+node.id)},
-    {sep:true},
-    {label:'Archive',action:()=>archiveNode&&archiveNode(node.id)},
-    {label:'Move to Trash',action:()=>trashNode&&trashNode(node.id),danger:true},
+    {label:hide,action:()=>trashNode&&trashNode(node.id),danger:true},
   ];
 
   return <div>
@@ -153,9 +155,9 @@ function TreeItem({node,childrenMap,depth,currentId,expanded,toggleExp,openPage,
       <span className="tree-actions">
         <button title="More options" onClick={openCtx}>
           <Ic n="dots"/></button>
-        <button title="Add page inside" onClick={e=>{e.stopPropagation();
+        {canHold&&<button title="New notes page inside" onClick={e=>{e.stopPropagation();
           toggleExp(node.id,true);addChild(node.id);}}>
-          <Ic n="plus"/></button>
+          <Ic n="plus"/></button>}
       </span>
     </div>
     {isOpen&&isFolder&&!hasKids&&
@@ -163,9 +165,8 @@ function TreeItem({node,childrenMap,depth,currentId,expanded,toggleExp,openPage,
     {isOpen&&hasKids&&kids.map(k=>
       <TreeItem key={k.id} node={k} childrenMap={childrenMap} depth={depth+1} currentId={currentId}
         expanded={expanded} toggleExp={toggleExp} openPage={openPage}
-        addChild={addChild} addFolder={addFolder} trashNode={trashNode} archiveNode={archiveNode} onDrop={onDrop}
-        setModal={setModal} favorites={favorites} toggleFav={toggleFav}
-        duplicate={duplicate} exportPage={exportPage} renameNode={renameNode}/>)}
+        addChild={addChild} addFolder={addFolder} trashNode={trashNode} onDrop={onDrop}
+        setModal={setModal} duplicate={duplicate} exportPage={exportPage} renameNode={renameNode} raw={raw}/>)}
     {ctxMenu&&<ContextMenu x={ctxMenu.x} y={ctxMenu.y} items={ctxItems} onClose={()=>setCtxMenu(null)}/>}
   </div>;
 }
@@ -196,13 +197,12 @@ function Sidebar({open,nodes,favorites,currentId,expanded,toggleExp,openPage,add
     roots.forEach(n=>{const k=n.projectId||'';(m[k]||(m[k]=[])).push(n);});
     return m;
   },[roots]);
-  const favNodes=favorites.map(id=>nodes[id]).filter(n=>n&&!n.trashed&&!n.archived);
   const [wsPop,setWsPop]=React.useState(null);
   const activeWs=(workspaces||[]).find(w=>w.id===activeWorkspaceId)||{id:'',name:'Workspace',type:'local'};
-  const wsSub=activeWs.type==='demo'?'🧪 Demo — not saved'
-    :activeWs.type==='gdrive'?`${GDRIVE.emoji} Google Drive`:'💻 Local folder';
+  const wsSub=activeWs.type==='demo'?'Demo — not saved'
+    :activeWs.type==='gdrive'?'Google Drive':activeWs.file?'File':'Folder';
   const navRow=(icon,label,onClick,kbd,active)=>
-    <div className={cx('tree-item',active&&'sel')} onClick={onClick}>
+    <div className={cx('tree-item',active&&'sel')} onClick={onClick} title={label}>
       <span className="tree-emoji" style={{fontSize:14}}><Ic n={icon==='layout'?'template':icon==='edit'?'plus':icon==='close'?'x':icon}/></span>
       <span className="tree-label">{label}</span>
       {kbd&&<span style={{fontSize:11,color:'var(--text-3)'}}>{kbd}</span>}
@@ -210,15 +210,15 @@ function Sidebar({open,nodes,favorites,currentId,expanded,toggleExp,openPage,add
   return <div className={cx('sidebar',!open&&'closed')}>
     <div className="ws">
       <div className="ws-btn" onClick={e=>setWsPop(e.currentTarget.getBoundingClientRect())}
-        title="Switch workspace">
+        title="Switch to another folder or file">
         <div className="ws-ava">{(activeWs.name||'W')[0].toUpperCase()}</div>
         <div className="ws-name">{activeWs.name}
           <small>{wsSub}</small>
         </div>
       </div>
       <button className="icon-btn sb-collapse" onClick={toggleSidebar}
-        title={`Close sidebar (${fmtShortcut('Ctrl/⌘ + \\')})`}
-        aria-label="Close sidebar">
+        title={`${open?'Collapse':'Expand'} sidebar (${fmtShortcut('Ctrl/⌘ + \\')})`}
+        aria-label={open?'Collapse sidebar':'Expand sidebar'} aria-expanded={!!open}>
         <Ic n="panel-left-close"/>
       </button>
       {wsPop&&<WorkspaceSwitcher rect={wsPop} workspaces={workspaces||[activeWs]}
@@ -227,44 +227,17 @@ function Sidebar({open,nodes,favorites,currentId,expanded,toggleExp,openPage,add
         onReconnect={onReconnectLocal}
         onClose={()=>setWsPop(null)}/>}
     </div>
-    {/* layout switch — Home (this Notion-style layout) ⟷ Code (VS Code-style).
-        Developer mode only; workspace mode gets a plain Home row instead. */}
-    {devMode&&<div className="layout-switch">
-      <button className={cx('ls-btn',layout!=='code'&&'on')}
-        title="Home layout — pages & databases"
-        onClick={()=>{ setLayout&&setLayout('home'); openPage(DASH_ID); }}>
-        <Ic n="home" style={{width:14,height:14}}/> Home
-      </button>
-      <button className={cx('ls-btn',layout==='code'&&'on')}
-        title="Code layout — explorer, tabs & terminal"
-        onClick={()=>setLayout&&setLayout('code')}>
-        <span style={{fontFamily:'var(--mono)',fontWeight:700,fontSize:12}}>&lt;/&gt;</span> Code
-      </button>
-    </div>}
     <div className="nav">
-      {!devMode&&navRow('home','Home',()=>openPage(DASH_ID),null,currentId===DASH_ID)}
+      {navRow('home','Home',()=>openPage(DASH_ID),null,currentId===DASH_ID)}
       <button className="new-page-btn" onClick={()=>addNamedPage(null)}
-        title={`Create a new page — name it first: hello.py, notes.md, or a plain name for a smart page (${fmtShortcut('Alt + N')})`}>
+        title={`New file — name it first: hello.py, notes.md, or a plain name for a notes page (${fmtShortcut('Alt + N')})`}>
         <span className="np-ic"><Ic n="plus"/></span>
-        <span className="np-label">New page</span>
+        <span className="np-label">New file</span>
         <span className="np-kbd">{fmtShortcut('Alt + N')}</span>
       </button>
       {navRow('search','Search',()=>setModal({type:'search'}),fmtShortcut('Ctrl/⌘ + K'))}
     </div>
     <div className="nav-scroll">
-      {favNodes.length>0&&<>
-        <div className="sec-title"><span>Favorites</span></div>
-        <div className="nav">
-          {favNodes.map(n=>
-            <div key={n.id} className={cx('tree-item',currentId===n.id&&'sel')}
-              onClick={()=>openPage(n.id)}>
-              <span className="twist"/>
-              <span className="tree-emoji">{n.icon||<NodeMark node={n}/>}</span>
-              <span className="tree-label">{n.title||'Untitled'}</span>
-            </div>)}
-        </div>
-      </>}
-
       {/* Projects (multi-root). The MAIN folder is project #0 (its nodes carry
           no projectId); attached folders follow, each its own removable section.
           With no attached projects this collapses to the original single list. */}
@@ -277,36 +250,36 @@ function Sidebar({open,nodes,favorites,currentId,expanded,toggleExp,openPage,add
           const secRoots=rootsByProject[isMain?'':proj.id]||[];
           return <React.Fragment key={proj.id||'main'}>
             <div className={cx('sec-title',!isMain&&'proj')}>
-              <span title={proj.name}>{isMain?(multi?(proj.name||'Pages'):'Pages'):proj.name}</span>
+              <span title={proj.name}>{isMain?(multi?(proj.name||'Files'):'Files'):proj.name}</span>
               {proj.error&&<span className="proj-warn"
-                title="Couldn’t open this project’s folder — reopen the workspace to grant access">⚠</span>}
+                title="Couldn’t open this folder — close and reopen to grant access">⚠</span>}
               {/* an error'd project's folder can't be written — a page added to
                   it would never be saved, so no add buttons there */}
               {!proj.error&&<>
-                <button title="Add a folder" onClick={()=>addFolder(null,pid)}><Ic n="folder-plus"/></button>
-                <button title="Add a page — the name decides the kind: hello.py, notes.md, or a plain name"
+                <button title="New folder" onClick={()=>addFolder(null,pid)}><Ic n="folder-plus"/></button>
+                <button title="New file — the name decides the kind: hello.py, notes.md, or a plain name for a notes page"
                   onClick={()=>addNamedPage(null,pid)}><Ic n="plus"/></button>
               </>}
-              {!isMain&&<button title="Remove this project from the workspace (files are kept)"
+              {!isMain&&<button title="Remove this folder from the sidebar (its files are kept)"
                 onClick={()=>onRemoveProject&&onRemoveProject(proj.id)}><Ic n="x"/></button>}
             </div>
             <div className="nav">
               {secRoots.map(n=>
                 <TreeItem key={n.id} node={n} childrenMap={childrenMap} depth={0} currentId={currentId}
                   expanded={expanded} toggleExp={toggleExp} openPage={openPage}
-                  addChild={addChild} addFolder={addFolder} trashNode={trashNode} archiveNode={archiveNode} onDrop={onDrop}
-                  setModal={setModal} favorites={favorites} toggleFav={toggleFav}
-                  duplicate={duplicate} exportPage={exportPage} renameNode={renameNode}/>)}
-              {secRoots.length===0&&<div className="tree-empty">{isMain?'No pages yet':'Empty project'}</div>}
+                  addChild={addChild} addFolder={addFolder} trashNode={trashNode} onDrop={onDrop}
+                  setModal={setModal} duplicate={duplicate} exportPage={exportPage} renameNode={renameNode}
+                  raw={isMain?!!activeWs.raw:!!proj.raw}/>)}
+              {secRoots.length===0&&<div className="tree-empty">Nothing here yet</div>}
             </div>
           </React.Fragment>;
         };
         return <>
           {projList.map(section)}
           {onAddProject&&activeWs.type==='local'&&<div className="tree-item add-project" onClick={onAddProject}
-            title="Add another folder to this workspace as a project">
+            title="Open another folder alongside this one">
             <span className="tree-emoji"><Ic n="folder-plus"/></span>
-            <span className="tree-label">Add project</span>
+            <span className="tree-label">Add folder</span>
           </div>}
         </>;
       })()}
@@ -314,11 +287,11 @@ function Sidebar({open,nodes,favorites,currentId,expanded,toggleExp,openPage,add
     </div>
     <div className="sidebar-foot">
       <div className="foot-icons">
-        {[['template','Templates',()=>openPage(TEMPLATES_ID),currentId===TEMPLATES_ID],
-          ['import','Import',()=>setModal({type:'import'}),false],
-          ['database','Storage',()=>openPage(STORAGE_ID),currentId===STORAGE_ID],
-          ['archive','Archive',()=>openPage(ARCHIVE_ID),currentId===ARCHIVE_ID],
-          ['trash','Trash',()=>openPage(TRASH_ID),currentId===TRASH_ID]]
+        {[['import','Import files',()=>setModal({type:'import'}),false],
+          // nothing can be archived any more — shown only while older archived files exist
+          ...(Object.values(nodes).some(n=>n&&n.archived)
+            ?[['archive','Archive',()=>openPage(ARCHIVE_ID),currentId===ARCHIVE_ID]]:[]),
+          ['trash',activeWs.raw?'Hidden files':'Trash',()=>openPage(TRASH_ID),currentId===TRASH_ID]]
           .map(([ic,label,fn,active])=>
             <button key={label} className={cx(active&&'on')} title={label}
               aria-label={label} onClick={fn}>
@@ -328,257 +301,14 @@ function Sidebar({open,nodes,favorites,currentId,expanded,toggleExp,openPage,add
       {navRow('settings','Settings',()=>setModal({type:'settings'}))}
       {navRow('keyboard','Keyboard shortcuts',()=>setModal({type:'shortcuts'}),fmtShortcut('Ctrl/⌘ + /'))}
       <div className="tree-item ws-close" onClick={onGoHome}
-        title="Close this workspace and return to the homepage">
+        title="Close and go back to the start screen">
         <span className="tree-emoji" style={{fontSize:14}}><Ic n="log-out"/></span>
-        <span className="tree-label">Close workspace</span>
+        <span className="tree-label">Close</span>
       </div>
     </div>
   </div>;
 }
 
-/* =========================================================================
-   STORAGE PAGE  — shows all uploaded files for the active workspace
-   ========================================================================= */
-/* ---- Grid card (medium) ---- */
-
-function UploadCard({upload,onDelete,onPreview}){
-  const isImg=upload.type?.startsWith('image/');
-  return <div className="upload-card">
-    <div className="uc-thumb" onClick={onPreview} style={{cursor:'pointer',position:'relative'}}>
-      {isImg
-        ? <img src={upload.dataUrl} alt={upload.name} style={{width:'100%',height:'100%',objectFit:'cover',borderRadius:6}}/>
-        : <div className="uc-icon" style={{'--fc-accent':fileAccentColor(upload.type)}}>{FILE_ICON(upload.type)}</div>}
-      <div className="uc-preview-hint"><Eye size={14}/></div>
-    </div>
-    <div className="uc-info">
-      <div className="uc-name" title={upload.name}>{upload.name}</div>
-      <div className="uc-meta">
-        {fmtBytes(upload.size||0)}
-        {upload.uploadedAt?' · '+new Date(upload.uploadedAt).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}):''}
-      </div>
-    </div>
-    <div className="uc-actions">
-      <button className="icon-btn" style={{width:28,height:28}} title="Preview" onClick={onPreview}>
-        <Ic n="eye" style={{width:13,height:13}}/>
-      </button>
-      <a href={upload.dataUrl} download={upload.name} className="icon-btn" title="Download"
-        style={{display:'flex',alignItems:'center',justifyContent:'center',width:28,height:28}}>
-        <Ic n="download" style={{width:13,height:13}}/>
-      </a>
-      <button className="icon-btn" style={{width:28,height:28}} title="Delete" onClick={onDelete}>
-        <Ic n="trash" style={{width:13,height:13,color:'#d44c47'}}/>
-      </button>
-    </div>
-  </div>;
-}
-
-/* ---- Large gallery card ---- */
-function UploadCardLarge({upload,onDelete,onPreview}){
-  const isImg=upload.type?.startsWith('image/');
-  return <div className="upload-card-large">
-    <div className="ucl-thumb" onClick={onPreview} style={{cursor:'pointer',position:'relative'}}>
-      {isImg
-        ? <img src={upload.dataUrl} alt={upload.name}/>
-        : <div className="ucl-icon" style={{'--fc-accent':fileAccentColor(upload.type)}}>{FILE_ICON(upload.type)}</div>}
-      <div className="uc-preview-hint"><Eye size={16}/></div>
-    </div>
-    <div className="ucl-footer">
-      <div style={{flex:1,minWidth:0}}>
-        <div className="ucl-name" title={upload.name}>{upload.name}</div>
-        <div className="uc-meta">{fmtBytes(upload.size||0)}</div>
-      </div>
-      <div style={{display:'flex',gap:2,flexShrink:0}}>
-        <button className="icon-btn" style={{width:26,height:26}} title="Preview" onClick={onPreview}>
-          <Ic n="eye" style={{width:12,height:12}}/>
-        </button>
-        <a href={upload.dataUrl} download={upload.name} className="icon-btn" title="Download"
-          style={{display:'flex',alignItems:'center',justifyContent:'center',width:26,height:26}}>
-          <Ic n="download" style={{width:12,height:12}}/>
-        </a>
-        <button className="icon-btn" style={{width:26,height:26}} title="Delete" onClick={onDelete}>
-          <Ic n="trash" style={{width:12,height:12,color:'#d44c47'}}/>
-        </button>
-      </div>
-    </div>
-  </div>;
-}
-
-/* ---- List row ---- */
-function UploadListRow({upload,onDelete,onPreview}){
-  const isImg=upload.type?.startsWith('image/');
-  const ext=upload.type?.split('/').pop()||'file';
-  const date=upload.uploadedAt?new Date(upload.uploadedAt).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}):'—';
-  return <div className="ul-row">
-    <div className="ul-name-cell" onClick={onPreview} style={{cursor:'pointer'}}>
-      {isImg
-        ? <img src={upload.dataUrl} alt="" className="ul-thumb"/>
-        : <span className="ul-file-icon" style={{'--fc-accent':fileAccentColor(upload.type)}}>{FILE_ICON(upload.type)}</span>}
-      <span className="ul-fname" title={upload.name}>{upload.name}</span>
-    </div>
-    <span className="ul-ext">{ext.toUpperCase()}</span>
-    <span className="ul-size">{fmtBytes(upload.size||0)}</span>
-    <span className="ul-date">{date}</span>
-    <div className="ul-actions">
-      <button className="icon-btn" style={{width:26,height:26}} title="Preview" onClick={onPreview}>
-        <Ic n="eye" style={{width:13,height:13}}/>
-      </button>
-      <a href={upload.dataUrl} download={upload.name} className="icon-btn" title="Download"
-        style={{display:'flex',alignItems:'center',justifyContent:'center',width:26,height:26}}>
-        <Ic n="download" style={{width:13,height:13}}/>
-      </a>
-      <button className="icon-btn" style={{width:26,height:26}} title="Delete" onClick={onDelete}>
-        <Ic n="trash" style={{width:13,height:13,color:'#d44c47'}}/>
-      </button>
-    </div>
-  </div>;
-}
-
-function StoragePage({uploads,activeWorkspace,onDeleteUpload,onUpload}){
-  const [filter,setFilter]=useState('all');
-  const [view,setView]=useState('grid'); // 'grid' | 'list' | 'large'
-  const [uploading,setUploading]=useState(false);
-  const [previewId,setPreviewId]=useState(null);
-  const uploadRef=useRef();
-  const sorted=[...(uploads||[])].sort((a,b)=>b.uploadedAt-a.uploadedAt);
-  const filtered=filter==='all'?sorted
-    :filter==='images'?sorted.filter(u=>u.type?.startsWith('image/'))
-    :sorted.filter(u=>!u.type?.startsWith('image/'));
-  const totalSize=(uploads||[]).reduce((s,u)=>s+(u.size||0),0);
-  const previewIdx=filtered.findIndex(u=>u.id===previewId);
-  const previewUpload=previewIdx>=0?filtered[previewIdx]:null;
-
-  async function handleFiles(files){
-    setUploading(true);
-    for(const file of Array.from(files)){
-      await onUpload?.(file);
-    }
-    setUploading(false);
-  }
-
-  let locationIcon,locationLabel,locationDetail,folderPath;
-  if(activeWorkspace?.type==='gdrive'){
-    locationIcon='📁'; locationLabel='Google Drive';
-    folderPath=(activeWorkspace.name||'Workspace')+' / Upload';
-    locationDetail='Files are stored in your Google Drive workspace under an Upload/ folder.';
-  } else {
-    locationIcon='💻'; locationLabel='Local folder';
-    folderPath=(activeWorkspace?.name||'Workspace')+' / Upload';
-    locationDetail='Files are stored in your local workspace folder under an Upload/ subfolder.';
-  }
-
-  const VIEW_BTNS=[
-    {id:'grid',   icon:'gallery', title:'Grid view'},
-    {id:'list',   icon:'list',    title:'List view'},
-    {id:'large',  icon:'expand',  title:'Gallery view'},
-  ];
-
-  return <div className="storage-page scroll">
-    <div className="page-wrap">
-      <div className="storage-pg-head">
-        <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:12}}>
-          <div style={{display:'flex',alignItems:'center',gap:12}}>
-            <div className="storage-pg-icon">📦</div>
-            <h1 className="storage-pg-title">Storage</h1>
-          </div>
-          <button className="btn primary" style={{display:'flex',alignItems:'center',gap:6,padding:'7px 14px'}}
-            onClick={()=>uploadRef.current?.click()} disabled={uploading}>
-            <Ic n="import" style={{width:14,height:14}}/>
-            {uploading?'Uploading…':'Upload files'}
-          </button>
-          <input ref={uploadRef} type="file" multiple style={{display:'none'}}
-            onChange={e=>{if(e.target.files?.length) handleFiles(e.target.files); e.target.value='';}}/>
-        </div>
-        <div className="storage-loc-row">
-          <div className="storage-loc-badge">
-            <span>{locationIcon}</span>
-            <span>{locationLabel}</span>
-          </div>
-          <div className="storage-loc-path">{folderPath}</div>
-          <div className="storage-loc-desc">{locationDetail}</div>
-        </div>
-      </div>
-
-      <div className="storage-stats-row">
-        <div className="st-stat">
-          <span className="st-n">{(uploads||[]).length}</span>
-          <span className="st-l">Files uploaded</span>
-        </div>
-        <div className="st-stat">
-          <span className="st-n">{fmtBytes(totalSize)}</span>
-          <span className="st-l">Total size</span>
-        </div>
-        <div className="st-stat">
-          <span className="st-n">{(uploads||[]).filter(u=>u.type?.startsWith('image/')).length}</span>
-          <span className="st-l">Images</span>
-        </div>
-      </div>
-
-      {(uploads||[]).length===0
-        ? <div className="empty-state" style={{marginTop:60}}>
-            <div className="es-em">📦</div>
-            <b>No uploads yet</b>
-            <p>Upload files directly using the button above, or attach them in any page using the image block or the <code>/file</code> command.</p>
-            <button className="btn primary" style={{display:'flex',alignItems:'center',gap:6,padding:'8px 18px',margin:'12px auto 0'}}
-              onClick={()=>uploadRef.current?.click()} disabled={uploading}>
-              <Ic n="import" style={{width:14,height:14}}/>
-              {uploading?'Uploading…':'Upload files'}
-            </button>
-          </div>
-        : <>
-            {/* toolbar: filters + view toggle */}
-            <div className="storage-toolbar">
-              <div className="storage-filters">
-                {[['all','All files'],['images','🖼️ Images'],['docs','📄 Documents']].map(([f,l])=>
-                  <button key={f} className={cx('storage-filter-btn',filter===f&&'on')} onClick={()=>setFilter(f)}>{l}</button>
-                )}
-              </div>
-              <div className="storage-view-toggle">
-                {VIEW_BTNS.map(v=>
-                  <button key={v.id} className={cx('svt-btn',view===v.id&&'on')}
-                    title={v.title} onClick={()=>setView(v.id)}>
-                    <Ic n={v.icon} style={{width:15,height:15}}/>
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {filtered.length===0
-              ? <div className="empty-state" style={{marginTop:40}}>
-                  <div className="es-em">🔍</div>
-                  <b>No {filter==='images'?'images':'documents'} uploaded yet</b>
-                </div>
-              : view==='grid'
-              ? <div className="upload-grid">
-                  {filtered.map(u=><UploadCard key={u.id} upload={u}
-                    onDelete={()=>onDeleteUpload(u.id)} onPreview={()=>setPreviewId(u.id)}/>)}
-                </div>
-              : view==='large'
-              ? <div className="upload-grid-large">
-                  {filtered.map(u=><UploadCardLarge key={u.id} upload={u}
-                    onDelete={()=>onDeleteUpload(u.id)} onPreview={()=>setPreviewId(u.id)}/>)}
-                </div>
-              : /* list view */
-                <div className="upload-list">
-                  <div className="ul-header">
-                    <span>Name</span><span>Type</span><span>Size</span><span>Date</span><span/>
-                  </div>
-                  {filtered.map(u=><UploadListRow key={u.id} upload={u}
-                    onDelete={()=>onDeleteUpload(u.id)} onPreview={()=>setPreviewId(u.id)}/>)}
-                </div>}
-          </>}
-    </div>
-    {previewUpload&&<FilePreviewModal
-      upload={previewUpload}
-      onClose={()=>setPreviewId(null)}
-      hasPrev={previewIdx>0}
-      hasNext={previewIdx<filtered.length-1}
-      onPrev={()=>setPreviewId(filtered[previewIdx-1].id)}
-      onNext={()=>setPreviewId(filtered[previewIdx+1].id)}
-    />}
-  </div>;
-}
-
-/* ---------------- Storage location badge ---------------- */
 function StorageBadge({ws, onCreateWorkspace, onGoHome, saveState}) {
   const [pop, setPop] = useState(null);
   if (!ws) return null;
@@ -618,12 +348,12 @@ function StorageBadge({ws, onCreateWorkspace, onGoHome, saveState}) {
         <div className="mi" style={{borderRadius:7,marginTop:4}}
           onMouseDown={e=>{e.preventDefault();setPop(null);onCreateWorkspace();}}>
           <div className="mi-ic"><Plus size={14}/></div>
-          <div className="mi-tx">{isDemo?'Keep this workspace…':'Connect another workspace…'}</div>
+          <div className="mi-tx">{isDemo?'Keep this…':'Create or connect…'}</div>
         </div>
         {onGoHome&&<div className="mi" style={{borderRadius:7}}
           onMouseDown={e=>{e.preventDefault();setPop(null);onGoHome();}}>
           <div className="mi-ic"><Home size={14}/></div>
-          <div className="mi-tx">Close &amp; go to homepage</div>
+          <div className="mi-tx">Close &amp; open something else</div>
         </div>}
       </div>
     </Popup>}
@@ -652,7 +382,7 @@ const crumbSuffix=n=>!n?'':n.kind==='file'?''
 /* ---------------- Topbar ---------------- */
 function Topbar({node,nodes,openPage,toggleSidebar,sidebarOpen,toggleFav,isFav,setModal,
   downloadPage,activeWorkspace,onGoHome,saveState,update,commitRename,
-  pendingRename,pendingIsCreate,clearPendingRename}){
+  pendingRename,pendingIsCreate,clearPendingRename,readMode,setReadMode}){
   const chain=[]; let c=node;
   while(c){ chain.unshift(c); c=c.parentId?nodes[c.parentId]:null; }
   const [dlMenu,setDlMenu]=useState(null);
@@ -677,9 +407,10 @@ function Topbar({node,nodes,openPage,toggleSidebar,sidebarOpen,toggleFav,isFav,s
     lastNodeId.current=node?.id??null;
   },[node?.id,pendingRename]);
   // On-disk location of the current page within the local workspace folder.
-  const diskPath=activeWorkspace?.type==='local'&&node
+  // (a plain folder has no Space/ layout — the breadcrumb already is its path)
+  const diskPath=activeWorkspace?.type==='local'&&!activeWorkspace.raw&&node
     ? `${activeWorkspace.name}/${nodeDiskPath({nodes},node.id)}` : null;
-  return <div className="topbar">
+  return <div className="topbar file-bar">
     {!sidebarOpen&&<div className="tb-btn" title="Open sidebar" onClick={toggleSidebar}>
       <Ic n="menu" style={{width:17,height:17}}/></div>}
     <div className="crumbs">
@@ -690,7 +421,7 @@ function Topbar({node,nodes,openPage,toggleSidebar,sidebarOpen,toggleFav,isFav,s
           <div className={cx('crumb',last&&renaming&&'renaming')}
             title={last?'Rename':undefined}
             onClick={()=>{ if(last){ if(!renaming) startRename(n.kind==='file'); } else openPage(n.id); }}>
-            <span>{n.icon||<NodeMark node={n}/>}</span>
+            <span>{n.kind==='folder'?<FolderMark open/>:n.icon||<NodeMark node={n}/>}</span>
             {last&&renaming
               ? <>
                   <input className="crumb-rename" value={draft}
@@ -719,7 +450,7 @@ function Topbar({node,nodes,openPage,toggleSidebar,sidebarOpen,toggleFav,isFav,s
         </React.Fragment>;
       })}
     </div>
-    {diskPath&&<div className="file-loc" title={"Location inside your workspace folder:\n"+diskPath}
+    {diskPath&&<div className="file-loc" title={"Location inside the folder:\n"+diskPath}
       onClick={()=>navigator.clipboard?.writeText(diskPath)}
       style={{display:'flex',alignItems:'center',gap:5,fontSize:11,color:'var(--text-3)',
         fontFamily:'ui-monospace,SFMono-Regular,Menlo,monospace',cursor:'copy',
@@ -730,10 +461,13 @@ function Topbar({node,nodes,openPage,toggleSidebar,sidebarOpen,toggleFav,isFav,s
     <StorageBadge ws={activeWorkspace} onCreateWorkspace={()=>setModal({type:'create-workspace'})}
       onGoHome={onGoHome} saveState={saveState}/>
     <div className="topbar-actions">
-      <div className="tb-btn" title={isFav?'Favorited':'Add to Favorites'}
-        onClick={()=>toggleFav(node.id)} style={{color:isFav?'#eab308':undefined}}>
-        <Ic n="star" style={{width:17,height:17}}/></div>
-      {downloadPage&&<div className="tb-btn" title="Download page"
+      {setReadMode&&<div className={cx('seg',readMode&&'right')} role="group" aria-label="Write or preview">
+        <button type="button" aria-pressed={!readMode} onClick={()=>setReadMode(false)}
+          title="Write — edit this file"><Ic n="edit" style={{width:14,height:14}}/>Write</button>
+        <button type="button" aria-pressed={!!readMode} onClick={()=>setReadMode(true)}
+          title="Preview — read only, nothing can be changed"><Ic n="eye" style={{width:14,height:14}}/>Preview</button>
+      </div>}
+      {downloadPage&&<div className="tb-btn" title="Download a copy"
         onClick={e=>setDlMenu(e.currentTarget.getBoundingClientRect())}>
         <Ic n="download" style={{width:17,height:17}}/>
       </div>}
@@ -769,12 +503,13 @@ function Topbar({node,nodes,openPage,toggleSidebar,sidebarOpen,toggleFav,isFav,s
 /* ---------------- Trash modal ---------------- */
 /* Full-page list of trashed / archived pages (shared layout). */
 function BinPage({emoji,title,subtitle,folder,rows,searchLabel,emptyText,onPrimary,primaryLabel,onDelete}){
+  // folder: where the items are kept on disk — absent for a plain folder, where hiding moves nothing
   const [q,setQ]=React.useState('');
   const list=rows.filter(n=>(n.title||'').toLowerCase().includes(q.toLowerCase()));
   return <div className="binpage">
     <div className="binpage-head">
       <div className="binpage-title"><span className="binpage-em">{emoji}</span>{title}</div>
-      <div className="binpage-sub">{subtitle} Kept in the <code>{folder}/</code> folder.</div>
+      <div className="binpage-sub">{subtitle}{folder&&<> Kept in the <code>{folder}/</code> folder.</>}</div>
     </div>
     <div className="binpage-tools">
       <div className="search-in"><Ic n="search"/>
@@ -788,17 +523,24 @@ function BinPage({emoji,title,subtitle,folder,rows,searchLabel,emptyText,onPrima
             <div key={n.id} className="bp-row">
               <span className="bp-em">{n.kind==='folder'?<FolderMark/>:n.icon||(n.kind==='database'?'🗄️':<NodeMark node={n}/>)}</span>
               <div className="bp-tx"><b>{n.title||'Untitled'}</b>
-                <small>{n.kind==='database'?'Database':'Page'}</small></div>
+                <small>{n.kind==='database'?'Database':n.kind==='folder'?'Folder':'File'}</small></div>
               <button className="btn ghost" onClick={()=>onPrimary(n.id)}>{primaryLabel}</button>
-              <button className="btn ghost" style={{color:'#d44c47'}} onClick={()=>onDelete(n.id)}>Delete</button>
+              {onDelete&&<button className="btn ghost" style={{color:'#d44c47'}} onClick={()=>onDelete(n.id)}>Delete</button>}
             </div>)}
         </div>}
   </div>;
 }
 
-function TrashPage({nodes,restore,deleteForever}){
+function TrashPage({nodes,restore,deleteForever,raw}){
+  // a plain folder: "trash" only hides a file from the sidebar — it stays on
+  // disk, so there is nothing to delete here, only things to show again
+  if(raw) return <BinPage emoji="🗑️" title="Hidden files"
+    subtitle="Files you hid from the sidebar. They are still on your disk, and come back when you reopen the folder."
+    searchLabel="Search hidden files…" emptyText="Nothing is hidden"
+    rows={Object.values(nodes).filter(n=>n.trashed)}
+    primaryLabel="Show again" onPrimary={restore}/>;
   return <BinPage emoji="🗑️" title="Trash" folder="trash"
-    subtitle="Deleted pages you can restore or remove permanently."
+    subtitle="Deleted files you can restore or remove permanently."
     searchLabel="Search in Trash…" emptyText="Trash is empty"
     rows={Object.values(nodes).filter(n=>n.trashed)}
     primaryLabel="Restore" onPrimary={restore} onDelete={deleteForever}/>;
@@ -807,7 +549,7 @@ function TrashPage({nodes,restore,deleteForever}){
 /* ---------------- Archive modal ---------------- */
 function ArchivePage({nodes,unarchiveNode,deleteForever}){
   return <BinPage emoji="📦" title="Archive" folder="archive"
-    subtitle="Archived pages you can restore to your workspace."
+    subtitle="Archived files you can restore."
     searchLabel="Search in Archive…" emptyText="Archive is empty"
     rows={Object.values(nodes).filter(n=>n.archived&&!n.trashed)}
     primaryLabel="Restore" onPrimary={unarchiveNode} onDelete={deleteForever}/>;
@@ -1078,7 +820,7 @@ function TemplatesPage({create}){
   return <div className="binpage">
     <div className="binpage-head">
       <div className="binpage-title"><span className="binpage-em">🧩</span>Templates</div>
-      <div className="binpage-sub">Start a new page from a ready-made template — it’s added to your workspace.</div>
+      <div className="binpage-sub">Start a new notes page from a ready-made template.</div>
     </div>
 
     {/* ── Category pills ── */}
@@ -1118,9 +860,8 @@ function TemplatesPage({create}){
 /* ---------------- Dashboard ---------------- */
 function Dashboard({nodes,favorites,openPage,addTop,setModal,activeWorkspace}){
   const allNodes=Object.values(nodes).filter(n=>!n.trashed&&!n.archived);
-  const pageCount=allNodes.filter(n=>n.kind==='page').length;
-  const dbCount=allNodes.filter(n=>n.kind==='database').length;
-  const favNodes=favorites.map(id=>nodes[id]).filter(n=>n&&!n.trashed&&!n.archived);
+  const fileCount=allNodes.filter(n=>n.kind!=='folder').length;
+  const folderCount=allNodes.filter(n=>n.kind==='folder').length;
   const privatePages=allNodes.filter(n=>n.parentId===null&&n.kind!=='folder')
     .sort((a,b)=>(a.sort||0)-(b.sort||0)).slice(0,6);
   const hour=new Date().getHours();
@@ -1128,19 +869,15 @@ function Dashboard({nodes,favorites,openPage,addTop,setModal,activeWorkspace}){
   return <div className="dash-page">
     <div className="dash-hero">
       <div className="dash-greeting">{greeting}</div>
-      <div className="dash-ws-name">{activeWorkspace?.name||'My Workspace'}</div>
+      <div className="dash-ws-name">{activeWorkspace?.name||'Home'}</div>
     </div>
     <div className="dash-stats">
-      <div className="dash-stat"><span className="dash-stat-n">{pageCount}</span><span className="dash-stat-l">Pages</span></div>
-      <div className="dash-stat"><span className="dash-stat-n">{dbCount}</span><span className="dash-stat-l">Databases</span></div>
-      <div className="dash-stat"><span className="dash-stat-n">{favNodes.length}</span><span className="dash-stat-l">Favorites</span></div>
+      <div className="dash-stat"><span className="dash-stat-n">{fileCount}</span><span className="dash-stat-l">Files</span></div>
+      <div className="dash-stat"><span className="dash-stat-n">{folderCount}</span><span className="dash-stat-l">Folders</span></div>
     </div>
     <div className="dash-actions">
       <button className="dash-action-btn" onClick={()=>addTop('private')}>
-        <Ic n="plus" style={{width:18,height:18}}/><span>New page</span>
-      </button>
-      <button className="dash-action-btn" onClick={()=>openPage(TEMPLATES_ID)}>
-        <Ic n="template" style={{width:18,height:18}}/><span>Templates</span>
+        <Ic n="plus" style={{width:18,height:18}}/><span>New file</span>
       </button>
       <button className="dash-action-btn" onClick={()=>setModal({type:'search'})}>
         <Ic n="search" style={{width:18,height:18}}/><span>Search</span>
@@ -1149,25 +886,14 @@ function Dashboard({nodes,favorites,openPage,addTop,setModal,activeWorkspace}){
         <Ic n="settings" style={{width:18,height:18}}/><span>Settings</span>
       </button>
     </div>
-    {favNodes.length>0&&<>
-      <div className="dash-section-title">⭐ Favorites</div>
-      <div className="dash-page-grid">
-        {favNodes.map(n=><div key={n.id} className="dash-page-card" onClick={()=>openPage(n.id)}>
-          <div className="dpc-cover" style={{background:n.cover||'var(--bg-2)'}}/>
-          <div className="dpc-icon">{n.icon||<NodeMark node={n} size={22}/>}</div>
-          <div className="dpc-title">{n.title||'Untitled'}</div>
-          <div className="dpc-kind">{n.kind==='database'?'Database':n.kind==='md'?'Markdown':n.kind==='plugin'?'Plugin':n.kind==='file'?'File':'Page'}</div>
-        </div>)}
-      </div>
-    </>}
     {privatePages.length>0&&<>
-      <div className="dash-section-title">📂 My Workspace</div>
+      <div className="dash-section-title">Files</div>
       <div className="dash-page-grid">
         {privatePages.map(n=><div key={n.id} className="dash-page-card" onClick={()=>openPage(n.id)}>
           <div className="dpc-cover" style={{background:n.cover||'var(--bg-2)'}}/>
           <div className="dpc-icon">{n.icon||<NodeMark node={n} size={22}/>}</div>
           <div className="dpc-title">{n.title||'Untitled'}</div>
-          <div className="dpc-kind">{n.kind==='database'?'Database':n.kind==='md'?'Markdown':n.kind==='plugin'?'Plugin':n.kind==='file'?'File':'Page'}</div>
+          <div className="dpc-kind">{n.kind==='database'?'Database':n.kind==='md'?'Markdown':n.kind==='plugin'?'Document':n.kind==='file'?'File':'Notes page'}</div>
         </div>)}
       </div>
     </>}
@@ -1179,7 +905,7 @@ function Dashboard({nodes,favorites,openPage,addTop,setModal,activeWorkspace}){
    children: the sidebar plus the main column (demo banner, built-in pages
    with their topbars, or the page topbar + editor). All state and handlers
    arrive as flat props from Workspace(). */
-export default function HomeLayout({nodes,favorites,currentId,node,expanded,toggleExp,openPage,
+export default function HomeLayout({onRename,readMode,setReadMode,nodes,favorites,currentId,node,expanded,toggleExp,openPage,
   addChild,addTop,addFolder,addNamedPage,trashNode,archiveNode,moveNode,restore,deleteForever,
   unarchiveNode,duplicate,exportPage,renameNode,toggleFav,workspaces,activeWorkspaceId,
   activeWorkspace,switchWorkspace,deleteWorkspace,goHome,setModal,sidebarOpen,setSidebarOpen,
@@ -1187,21 +913,56 @@ export default function HomeLayout({nodes,favorites,currentId,node,expanded,togg
   downloadPage,updateNode,commitRename,pendingRename,pendingIsCreate,clearPendingRename,
   createFromTemplate,renderPageEditor,
   projects,onAddProject,onRemoveProject}){
+  /* ---- tabs: every file you open stays one click away ---- */
+  const [tabs,setTabs]=useState([]);
+  const tabNode=currentId&&nodes[currentId]&&nodes[currentId].kind!=='folder'?nodes[currentId]:null;
+  // the current file always has a tab; tabs of trashed/removed files drop
+  useEffect(()=>{
+    setTabs(t=>{
+      const alive=t.filter(id=>nodes[id]&&!nodes[id].trashed&&!nodes[id].archived);
+      const next=tabNode&&!alive.includes(tabNode.id)?[...alive,tabNode.id]:alive;
+      return next.length===t.length&&next.every((id,i)=>id===t[i])?t:next;
+    });
+  },[tabNode?.id,nodes]);
+  const closeTab=id=>{
+    const left=tabs.filter(x=>x!==id);
+    setTabs(left);
+    // closing the open file moves to its neighbour, or Home when none is left
+    if(id===currentId) openPage(left[Math.min(tabs.indexOf(id),left.length-1)]||DASH_ID);
+  };
+  const tabBar=tabs.length>0&&<div className="tabs" role="tablist" aria-label="Open files">
+    {tabs.map(id=>{
+      const n=nodes[id]; if(!n) return null;
+      const on=id===currentId;
+      const path=[]; for(let c=n;c;c=c.parentId?nodes[c.parentId]:null) path.unshift(c===n?crumbDiskName(c):(c.title||'Untitled'));
+      return <div key={id} className={cx('tab',on&&'on')}
+        onDoubleClick={()=>{ openPage(id); onRename&&onRename(id); }}
+        onAuxClick={e=>{ if(e.button===1){ e.preventDefault(); closeTab(id); } }}>
+        <button type="button" role="tab" aria-selected={on} className="tab-main"
+          title={path.join(' / ')+' — double-click to rename'} onClick={()=>openPage(id)}>
+          <span className="tab-ic">{n.icon||<NodeMark node={n}/>}</span>
+          <span className="tab-name">{crumbDiskName(n)}</span>
+        </button>
+        <button type="button" className="tab-x" aria-label={`Close ${crumbDiskName(n)}`}
+          onClick={()=>closeTab(id)}><Ic n="x" style={{width:12,height:12}}/></button>
+      </div>;
+    })}
+  </div>;
+
   const isDashboard=currentId===DASH_ID;
-  const isStoragePage=currentId===STORAGE_ID;
   const isTrashPage=currentId===TRASH_ID;
   const isArchivePage=currentId===ARCHIVE_ID;
   const isTemplatesPage=currentId===TEMPLATES_ID;
 
   /* simple full-page topbar (Home / Storage / Trash / Archive) */
   const pageTopbar=(emoji,label)=>
-    <div className="topbar">
+    <div className="bar">{tabBar}<div className="topbar">
       {!sidebarOpen&&<div className="tb-btn" title="Open sidebar" onClick={()=>setSidebarOpen(o=>!o)}>
         <Ic n="menu" style={{width:17,height:17}}/></div>}
       <div className="crumbs"><div className="crumb"><span>{emoji}</span><span>{label}</span></div></div>
       <StorageBadge ws={activeWorkspace} onCreateWorkspace={()=>setModal({type:'create-workspace'})} onGoHome={goHome} saveState={saveState}/>
       <div className="topbar-actions"/>
-    </div>;
+    </div></div>;
 
   return <>
     <Sidebar open={sidebarOpen} nodes={nodes} favorites={favorites} currentId={currentId}
@@ -1229,41 +990,14 @@ export default function HomeLayout({nodes,favorites,currentId,node,expanded,togg
           Keep this workspace</button>
         <button className="btn ghost sm" onClick={goHome}>Exit demo</button>
       </div>}
-      {isStoragePage
-        ? <>
-            <div className="topbar">
-              {!sidebarOpen&&<div className="tb-btn" title="Open sidebar"
-                onClick={()=>setSidebarOpen(o=>!o)}>
-                <Ic n="menu" style={{width:17,height:17}}/></div>}
-              <div className="crumbs">
-                <div className="crumb"><span>📦</span><span>Storage</span></div>
-              </div>
-              <StorageBadge ws={activeWorkspace} onCreateWorkspace={()=>setModal({type:'create-workspace'})}
-                onGoHome={goHome} saveState={saveState}/>
-              <div className="topbar-actions"/>
-            </div>
-            <StoragePage uploads={scopedUploads} activeWorkspace={activeWorkspace}
-              onDeleteUpload={deleteUpload} onUpload={uploadFile}/>
-          </>
-        : isDashboard
-        ? <>
-            <div className="topbar">
-              {!sidebarOpen&&<div className="tb-btn" title="Open sidebar"
-                onClick={()=>setSidebarOpen(o=>!o)}>
-                <Ic n="menu" style={{width:17,height:17}}/></div>}
-              <div className="crumbs">
-                <div className="crumb"><span>🏠</span><span>Home</span></div>
-              </div>
-              <StorageBadge ws={activeWorkspace} onCreateWorkspace={()=>setModal({type:'create-workspace'})}
-                onGoHome={goHome} saveState={saveState}/>
-              <div className="topbar-actions"/>
-            </div>
+      {isDashboard
+        ? <>{pageTopbar('🏠','Home')}
             <Dashboard nodes={nodes} favorites={favorites} openPage={openPage}
               addTop={()=>addNamedPage(null)} setModal={setModal} activeWorkspace={activeWorkspace}/>
           </>
         : isTrashPage
         ? <>{pageTopbar('🗑️','Trash')}
-            <TrashPage nodes={nodes} restore={restore} deleteForever={deleteForever}/></>
+            <TrashPage nodes={nodes} restore={restore} deleteForever={deleteForever} raw={activeWorkspace?.raw}/></>
         : isArchivePage
         ? <>{pageTopbar('📦','Archive')}
             <ArchivePage nodes={nodes} unarchiveNode={unarchiveNode} deleteForever={deleteForever}/></>
@@ -1271,14 +1005,15 @@ export default function HomeLayout({nodes,favorites,currentId,node,expanded,togg
         ? <>{pageTopbar('🧩','Templates')}
             <TemplatesPage create={createFromTemplate}/></>
         : <>
-            <Topbar node={node} nodes={nodes} openPage={openPage}
+            <div className="bar">{tabBar}<Topbar node={node} nodes={nodes} openPage={openPage}
               toggleSidebar={()=>setSidebarOpen(o=>!o)} sidebarOpen={sidebarOpen}
               toggleFav={toggleFav} isFav={node&&favorites.includes(node.id)} setModal={setModal}
               downloadPage={downloadPage} activeWorkspace={activeWorkspace} onGoHome={goHome}
               saveState={saveState} update={updateNode} commitRename={commitRename}
               pendingRename={pendingRename}
               pendingIsCreate={pendingIsCreate}
-              clearPendingRename={clearPendingRename}/>
+              clearPendingRename={clearPendingRename}
+              readMode={readMode} setReadMode={setReadMode}/></div>
             {node&&renderPageEditor(node)}
           </>}
     </div>

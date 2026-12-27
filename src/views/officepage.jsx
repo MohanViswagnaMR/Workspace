@@ -34,6 +34,8 @@
      api.writeFile(bytes) → Promise           ← permission "files:write"
    ========================================================================= */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Bold, Italic, Underline, List, ListOrdered, AlignLeft, AlignCenter, AlignRight,
+  RemoveFormatting } from 'lucide-react';
 
 const MAX_BYTES = 25 * 1024 * 1024;   // above this, offer download instead
 const W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -695,33 +697,35 @@ const CSS = `
 .ofc-name{font-weight:650;font-size:14px;color:var(--text);word-break:break-all;}
 .ofc-meta{font-size:11.5px;color:var(--text-3);margin-top:1px;}
 .ofc-spacer{flex:1;}
-.ofc-btn{font-size:12.5px;font-weight:600;padding:6px 13px;border-radius:8px;cursor:pointer;
+.ofc-btn{font-size:13px;font-weight:600;min-height:34px;padding:0 16px;border-radius:99px;cursor:pointer;display:inline-flex;align-items:center;
   border:1px solid var(--border);color:var(--text);background:var(--bg-card);
   text-decoration:none;white-space:nowrap;}
 .ofc-btn:hover{border-color:var(--accent);color:var(--accent);}
-.ofc-btn[disabled]{opacity:.5;cursor:default;}
+.ofc-btn[disabled]{opacity:.55;cursor:default;}
+.ofc-btn.primary[disabled]{background:none;border-color:color-mix(in srgb,var(--text) 14%,transparent);color:var(--text-3);}
 .ofc-btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;}
 .ofc-btn.primary:hover{opacity:.9;color:#fff;}
-.ofc-dirty{font-size:11.5px;color:var(--text-3);}
+.ofc-dirty{font-size:12.5px;color:var(--text-3);margin-right:8px;}
 .ofc-dirty.on{color:var(--accent);font-weight:600;}
 
 /* ---- formatting toolbar ---- */
-.ofc-tools{display:flex;align-items:center;gap:3px;flex-wrap:wrap;flex-shrink:0;
-  padding:6px 14px;border-bottom:1px solid var(--border);background:var(--bg-elev);}
-.ofc-tool{min-width:29px;height:29px;padding:0 8px;border-radius:7px;cursor:pointer;
-  border:1px solid transparent;background:none;color:var(--text-2);
-  font-size:13px;font-weight:600;display:inline-flex;align-items:center;justify-content:center;}
-.ofc-tool:hover{background:var(--bg-hover);color:var(--text);}
-.ofc-tool.on{background:var(--accent-soft);border-color:var(--accent);color:var(--accent);}
-.ofc-sep{width:1px;height:18px;background:var(--border);margin:0 5px;}
-.ofc-sel{height:29px;border-radius:7px;border:1px solid var(--border);
-  background:var(--bg-card);color:var(--text);font-size:12.5px;padding:0 6px;}
+.ofc-tools{display:flex;align-items:center;gap:2px;flex-wrap:wrap;flex-shrink:0;
+  padding:8px 14px;border-bottom:1px solid color-mix(in srgb,var(--text) 8%,transparent);}
+.ofc-tool{width:34px;height:34px;border-radius:10px;cursor:pointer;border:0;background:none;
+  color:var(--text-2);display:inline-flex;align-items:center;justify-content:center;
+  transition:background .2s,color .2s,transform .4s cubic-bezier(.2,.9,.2,1);}
+.ofc-tool:hover{background:color-mix(in srgb,var(--text) 8%,transparent);color:var(--text);}
+.ofc-tool:active{transform:scale(.9);}
+.ofc-tool.on{background:color-mix(in srgb,var(--accent) 20%,transparent);color:var(--accent);}
+.ofc-sep{width:1px;height:18px;background:color-mix(in srgb,var(--text) 14%,transparent);margin:0 6px;}
+.ofc-sel{height:34px;border-radius:10px;border:1px solid color-mix(in srgb,var(--text) 14%,transparent);
+  background:transparent;color:var(--text);font:inherit;font-size:13px;font-weight:550;padding:0 8px;}
 
 /* ---- the page canvas ---- */
-.ofc-canvas{flex:1;min-height:0;overflow:auto;background:var(--bg-hover);padding:26px 20px 60px;}
+.ofc-canvas{flex:1;min-height:0;overflow:auto;padding:28px 20px 60px;}
 .ofc-page{max-width:816px;margin:0 auto;background:#fff;color:#1a1a1a;
-  padding:76px 84px;border-radius:2px;
-  box-shadow:0 1px 3px rgba(0,0,0,.16),0 8px 28px rgba(0,0,0,.10);
+  padding:76px 84px;border-radius:6px;
+  box-shadow:0 1px 3px rgba(0,0,0,.2),0 24px 60px -20px rgba(0,0,0,.5);
   font-family:'Calibri','Carlito',-apple-system,'Segoe UI',sans-serif;
   font-size:15px;line-height:1.5;outline:none;min-height:560px;}
 body.dark .ofc-page{background:#f7f7f7;}
@@ -777,7 +781,7 @@ body.dark .ofc-page{background:#f7f7f7;}
 const BLOCK_OPTS = [['p', 'Body text'], ['h1', 'Heading 1'], ['h2', 'Heading 2'],
   ['h3', 'Heading 3'], ['h4', 'Heading 4']];
 
-function DocxEditor({ docx, onSave, saving, dirty, setDirty }) {
+function DocxEditor({ docx, onSave, saving, dirty, setDirty, readOnly, kind }) {
   const pageRef = useRef(null);
   const [marks, setMarks] = useState({});
   const [block, setBlock] = useState('p');
@@ -839,50 +843,48 @@ function DocxEditor({ docx, onSave, saving, dirty, setDirty }) {
     return () => el?.removeEventListener('keydown', h);
   }, [save]);
 
-  const T = ({ id, label, title, name, arg, style }) =>
-    <button className={'ofc-tool' + (marks[id] ? ' on' : '')} title={title}
-      onMouseDown={e => e.preventDefault()}
-      onClick={() => cmd(name, arg)} style={style}>{label}</button>;
+  const T = ({ id, icon: Icon, title, name, arg }) =>
+    <button className={'ofc-tool' + (marks[id] ? ' on' : '')} title={title} aria-label={title}
+      aria-pressed={!!marks[id]} onMouseDown={e => e.preventDefault()}
+      onClick={() => cmd(name, arg)}><Icon size={16} strokeWidth={2}/></button>;
 
   return <>
-    <div className="ofc-tools">
-      <select className="ofc-sel" value={block} title="Paragraph style"
+    {!readOnly && <div className="ofc-tools" role="toolbar" aria-label="Formatting">
+      <select className="ofc-sel" value={block} title="Paragraph style" aria-label="Paragraph style"
         onChange={e => cmd('formatBlock', e.target.value)}>
         {BLOCK_OPTS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
       </select>
       <span className="ofc-sep"/>
-      <T id="bold" label="B" title="Bold (Ctrl/⌘+B)" name="bold" style={{ fontWeight: 800 }}/>
-      <T id="italic" label="I" title="Italic (Ctrl/⌘+I)" name="italic" style={{ fontStyle: 'italic' }}/>
-      <T id="underline" label="U" title="Underline (Ctrl/⌘+U)" name="underline"
-        style={{ textDecoration: 'underline' }}/>
+      <T id="bold" icon={Bold} title="Bold (Ctrl/⌘+B)" name="bold"/>
+      <T id="italic" icon={Italic} title="Italic (Ctrl/⌘+I)" name="italic"/>
+      <T id="underline" icon={Underline} title="Underline (Ctrl/⌘+U)" name="underline"/>
       <span className="ofc-sep"/>
-      <T id="ul" label="• —" title="Bulleted list" name="insertUnorderedList"/>
-      <T id="ol" label="1 —" title="Numbered list" name="insertOrderedList"/>
+      <T id="ul" icon={List} title="Bulleted list" name="insertUnorderedList"/>
+      <T id="ol" icon={ListOrdered} title="Numbered list" name="insertOrderedList"/>
       <span className="ofc-sep"/>
-      <T id="alignL" label="◧" title="Align left" name="justifyLeft"/>
-      <T id="center" label="▣" title="Centre" name="justifyCenter"/>
-      <T id="right" label="◨" title="Align right" name="justifyRight"/>
+      <T id="alignL" icon={AlignLeft} title="Align left" name="justifyLeft"/>
+      <T id="center" icon={AlignCenter} title="Centre" name="justifyCenter"/>
+      <T id="right" icon={AlignRight} title="Align right" name="justifyRight"/>
       <span className="ofc-sep"/>
-      <button className="ofc-tool" title="Remove formatting"
-        onMouseDown={e => e.preventDefault()} onClick={() => cmd('removeFormat')}>✕</button>
+      <button className="ofc-tool" title="Remove formatting" aria-label="Remove formatting"
+        onMouseDown={e => e.preventDefault()} onClick={() => cmd('removeFormat')}>
+        <RemoveFormatting size={16} strokeWidth={2}/></button>
       <span className="ofc-spacer"/>
-      <span className={'ofc-dirty' + (dirty ? ' on' : '')}>
-        {saving ? 'Saving…' : dirty ? '● Unsaved changes' : 'Saved'}</span>
-      <button className="ofc-btn primary" disabled={saving || !dirty} onClick={save}>
-        Save to .docx</button>
-    </div>
+      {(dirty || saving) && <span className="ofc-dirty on">{saving ? 'Saving…' : 'Unsaved changes'}</span>}
+      <button className="ofc-btn primary" disabled={saving || !dirty} onClick={save}
+        title="Save to the .docx file (Ctrl/⌘+S)">{dirty || saving ? 'Save' : 'Saved'}</button>
+    </div>}
 
     <div className="ofc-canvas">
-      <div className="ofc-page" ref={pageRef} contentEditable suppressContentEditableWarning
+      <div className="ofc-page" ref={pageRef} contentEditable={!readOnly} suppressContentEditableWarning
         spellCheck onInput={onInput} onKeyUp={syncToolbar} onMouseUp={syncToolbar}/>
     </div>
 
     <div className="ofc-status">
-      <span>{words} words</span>
-      <span>Ctrl/⌘+S to save</span>
-      <span style={{ marginLeft: 'auto' }}>
-        Saving rewrites the document body — every other part of the file is preserved.
-      </span>
+      <span>{words.toLocaleString()} words</span>
+      <span>{kind}</span>
+      {!readOnly && <span style={{ marginLeft: 'auto' }}>Ctrl/⌘+S saves to the file · only the text body is rewritten</span>}
+      {readOnly && <span style={{ marginLeft: 'auto' }}>Preview — switch to Write to edit</span>}
     </div>
   </>;
 }
@@ -941,7 +943,7 @@ const fmtBytes = b => {
   return n.toFixed(i > 0 ? 1 : 0) + ' ' + u[i];
 };
 
-export default function OfficePage({ data, node, api }) {
+export default function OfficePage({ data, node, api, readOnly }) {
   const info = data && typeof data === 'object' ? data : {};
   const ext = String(info.ext || '').toLowerCase();
   const name = info.name || node.title || 'document';
@@ -1016,20 +1018,17 @@ export default function OfficePage({ data, node, api }) {
   const editing = state.phase === 'ok' && doc.type === 'docx';
 
   return <div className="ofc">
-    <div className="ofc-bar">
+    {/* the shell's tab and top bar already name the file — this bar shows only
+        while there is no document on screen (loading, legacy, too big, error) */}
+    {state.phase !== 'ok' && <div className="ofc-bar">
       <span className="ofc-ic">{ICONS[ext] || '📄'}</span>
       <div style={{ minWidth: 0 }}>
         <div className="ofc-name">{name}</div>
-        <div className="ofc-meta">
-          {LABELS[ext] || '.' + ext}
-          {info.size ? ' · ' + fmtBytes(info.size) : ''}
-          {summary ? ' · ' + summary : ''}
-          {editing ? ' · editable' : state.phase === 'ok' ? ' · read-only preview' : ''}
-        </div>
+        <div className="ofc-meta">{LABELS[ext] || '.' + ext}{info.size ? ' · ' + fmtBytes(info.size) : ''}</div>
       </div>
       <span className="ofc-spacer"/>
       {state.url && <a className="ofc-btn" href={state.url} download={name}>⬇ Download</a>}
-    </div>
+    </div>}
 
     {err && <div className="ofc-msg"><b>Could not save</b>{err}</div>}
 
@@ -1037,11 +1036,12 @@ export default function OfficePage({ data, node, api }) {
       <p className="ofc-note">Reading {name}…</p></div>}
 
     {editing && <DocxEditor docx={doc} onSave={onSave} saving={saving}
-      dirty={dirty} setDirty={setDirty}/>}
+      dirty={dirty} setDirty={setDirty} readOnly={readOnly}
+      kind={(LABELS[ext] || '.' + ext) + (info.size ? ' · ' + fmtBytes(info.size) : '')}/>}
 
     {state.phase === 'ok' && !editing && <div className="ofc-ro"><div className="ofc-ro-in">
-      <p className="ofc-note">Read-only preview — {doc.type === 'xlsx' ? 'spreadsheet' : 'presentation'}
-        {' '}editing isn’t supported yet. The file is stored untouched; download it to edit in Office.</p>
+      <p className="ofc-note">{summary} · read-only — {doc.type === 'xlsx' ? 'spreadsheet' : 'presentation'}
+        {' '}editing isn’t supported. The file is untouched; open it in Office to edit.</p>
       {doc.type === 'xlsx' ? <XlsxView doc={doc}/> : <PptxView doc={doc}/>}
     </div></div>}
 

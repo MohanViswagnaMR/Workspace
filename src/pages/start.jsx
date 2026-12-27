@@ -6,6 +6,7 @@
    workspaces + the Workspace/Developer mode pill). ConnectPanel is also
    reused by workspace.jsx's CreateWorkspaceModal ("Keep this workspace").
    ========================================================================= */
+import FsHelp from '../components/FsHelp.jsx';
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { cx, Ic } from '../views/smart.jsx';
@@ -14,7 +15,6 @@ import { GDRIVE } from '../storage/cloudstorage.js';
 import { SiteNavbar, SiteFooter } from '../components/Navbar.jsx';
 import Button, { TileButton } from '../components/ui/button.jsx';
 import { ACCENT_COLORS } from '../services/theme.js';
-import { fetchPluginIndex, searchIndex, installUrlFor, submitPluginUrl } from '../services/pluginrepo.js';
 
 /* Optional starter pages offered by the create wizard. Raw block templates —
    ids are assigned by the creation handler (workspace.jsx) via nid(). */
@@ -51,26 +51,18 @@ export const STARTER_PAGES=[
    CreateWorkspaceModal gets a shorter wizard automatically. The layout stage
    drives devMode under the hood: Code = Developer mode + opens in the Code
    layout; Home = normal mode (which also resets the layout to home). */
-export function ConnectPanel({onLocalNew,onLocalExisting,onDriveNew,onDriveExisting,busy,error,devMode,onDevMode,theme,onToggleTheme,accent,onAccent}){
+export function ConnectPanel({onLocalNew,onLocalExisting,onOpenFile,onDriveNew,onDriveExisting,busy,error,devMode,onDevMode,theme,onToggleTheme,accent,onAccent}){
   const localOK=isLocalFSSupported();
   const [flow,setFlow]=useState(null);   // null | 'create' | 'connect'
   const [step,setStep]=useState(0);
   const [name,setName]=useState('');
   const [desc,setDesc]=useState('');
-  const [selPlugins,setSelPlugins]=useState({});  // plugin id → true (pre-enable)
   const [selPages,setSelPages]=useState({});      // starter page id → true
-  const [builtins,setBuiltins]=useState(null);    // built-in plugin gallery (lazy)
-  const [pgQuery,setPgQuery]=useState('');        // plugin search / GitHub link
-  const [pgBusy,setPgBusy]=useState(false);
-  const [pgErr,setPgErr]=useState('');
-  const [added,setAdded]=useState([]);            // GitHub plugins queued for install
-  const [registry,setRegistry]=useState(null);    // community registry index
   const named=!!name.trim();
   const STAGES=[
     {key:'name',label:'Name',icon:'✏️',title:'Name your workspace',sub:'Pick something short — you can rename it any time.'},
     ...(onDevMode?[{key:'layout',label:'Layout',icon:'🖥️',title:'Pick a layout',sub:'How the app looks — your pages are the same files either way. Switch anytime.'}]:[]),
     ...(onToggleTheme?[{key:'theme',label:'Theme',icon:'🎨',title:'Make it yours',sub:'Colors apply live — change them any time in Settings.'}]:[]),
-    {key:'plugins',label:'Plugins',icon:'🧩',title:'Plugins',sub:'Built-ins are included with every workspace. Connect more from GitHub, or apply a theme — all changeable later in Settings → Plugins.'},
     {key:'pages',label:'Pages',icon:'📄',title:'Starter pages',sub:'A few pages to begin with, or none for a blank slate.'},
     {key:'where',label:'Storage',icon:'📦',title:'Where should it live?',sub:'Your pages are plain Markdown files either way.'},
   ];
@@ -81,39 +73,9 @@ export function ConnectPanel({onLocalNew,onLocalExisting,onDriveNew,onDriveExist
   const next=()=>!last&&setStep(step+1);
   /* what the storage tiles hand to the create callbacks */
   const opts=()=>({
-    plugins:[...added.map(p=>p.id),
-      ...Object.keys(selPlugins).filter(k=>selPlugins[k])],
-    install:added.map(p=>({id:p.id,files:p.files})),   // written into plugins/
     pages:STARTER_PAGES.filter(p=>selPages[p.id])
       .map(p=>({title:p.title,icon:p.icon,blocks:p.blocks})),
   });
-  /* Connect a plugin from a public GitHub link (or a registry entry pinned to
-     its tested commit): fetch → compat-check → queue for install */
-  const looksLikeLink=/github\.com\//i.test(pgQuery);
-  const connectUrl=async url=>{
-    if(pgBusy) return;
-    setPgBusy(true);setPgErr('');
-    try{
-      const m=await import('../plugins.jsx');
-      const entry=await m.buildPluginEntry(await m.fetchGithubPlugin(url));
-      if(!entry.compat.ok) throw new Error('Not compatible: '
-        +entry.compat.checks.filter(c=>!c.pass).map(c=>c.label).join(' · '));
-      setAdded(a=>[entry,...a.filter(x=>x.id!==entry.id)]);
-      setPgQuery('');
-    }catch(e){ setPgErr(e.message||String(e)); }
-    setPgBusy(false);
-  };
-  const connectPlugin=()=>{ if(looksLikeLink) connectUrl(pgQuery.trim()); };
-  /* the plugin gallery (built-ins + community registry) loads on demand */
-  useEffect(()=>{
-    if(stage?.key!=='plugins'||builtins) return;
-    let alive=true;
-    import('../plugins.jsx').then(m=>m.discoverPlugins(null))
-      .then(l=>{ if(alive) setBuiltins(l); })
-      .catch(()=>{ if(alive) setBuiltins([]); });
-    fetchPluginIndex().then(ix=>{ if(alive) setRegistry(ix); });
-    return ()=>{alive=false;};
-  },[flow,step]);
   /* Escape closes the popup */
   useEffect(()=>{
     if(!flow) return;
@@ -124,13 +86,16 @@ export function ConnectPanel({onLocalNew,onLocalExisting,onDriveNew,onDriveExist
 
   const storageTiles=<div className="cb-tiles">
     <TileButton className="local" icon="💻" title={flow==='connect'?'Open a folder':'Local folder'}
-      sub={flow==='connect'?'A workspace on this computer':'Saved on this computer'}
+      sub={flow==='connect'?'Any folder on this computer':'Saved on this computer'}
       disabled={!localOK||busy||(flow==='create'&&!named)}
       onClick={()=>flow==='connect'?onLocalExisting():onLocalNew(name.trim(),desc.trim(),opts())}/>
     <TileButton className="drive" icon="📁" title={flow==='connect'?'Open from Drive':'Google Drive'}
       sub={flow==='connect'?'A workspace in your Google Drive':'Synced across devices'}
       disabled={busy||(flow==='create'&&!named)}
       onClick={()=>flow==='connect'?onDriveExisting():onDriveNew(name.trim(),desc.trim(),opts())}/>
+    {flow==='connect'&&onOpenFile&&
+      <TileButton className="local" icon="📄" title="Open a file"
+        sub="Just one file — no folder needed" disabled={!localOK||busy} onClick={onOpenFile}/>}
   </div>;
 
   return <div className="connect">
@@ -140,7 +105,7 @@ export function ConnectPanel({onLocalNew,onLocalExisting,onDriveNew,onDriveExist
           sub="Start fresh — a guided setup in a few steps" disabled={busy}
           onClick={()=>{setFlow('create');setStep(0);}}/>
         <TileButton className="launch accent" icon={<Ic n="link" style={{width:20,height:20}}/>}
-          title="Connect" sub="Open an existing workspace folder or Drive workspace"
+          title="Connect" sub="Open any folder on this computer, or a Drive workspace"
           disabled={busy} onClick={()=>setFlow('connect')}/>
       </div>
     </div>
@@ -162,12 +127,12 @@ export function ConnectPanel({onLocalNew,onLocalExisting,onDriveNew,onDriveExist
               <div className="wz-stage-head">
                 <span className="wz-stage-ic">🔗</span>
                 <div>
-                  <div className="wz-stage-t">Open an existing workspace</div>
-                  <div className="wz-stage-s">Point at a folder that already holds your Markdown pages.</div>
+                  <div className="wz-stage-t">Open a folder</div>
+                  <div className="wz-stage-s">Pick any folder — its files open as they are, nothing is moved or converted.</div>
                 </div>
               </div>
               {storageTiles}
-              {!localOK&&<div className="cc-warn">Local folders need Chrome, Edge or Brave — Google Drive works everywhere.</div>}
+              {!localOK&&<FsHelp/>}
               {error&&<div className="connect-error">{error}</div>}
               {busy&&<div className="connect-busy"><span className="spin"/> Working…</div>}
             </div>
@@ -247,88 +212,6 @@ export function ConnectPanel({onLocalNew,onLocalExisting,onDriveNew,onDriveExist
                 </div>
               </div>}
 
-              {stage.key==='plugins'&&(()=>{
-                const q=pgQuery.trim().toLowerCase();
-                const match=p=>!q||looksLikeLink
-                  ||p.manifest.name.toLowerCase().includes(q)
-                  ||p.manifest.description.toLowerCase().includes(q)
-                  ||p.manifest.type.toLowerCase().includes(q);
-                return <>
-                <div className="wz-plug-bar">
-                  <label className="cb-field" style={{flex:1}}>
-                    <span className="cb-field-ic"><Ic n="search" style={{width:15,height:15}}/></span>
-                    <input className="cb-input" value={pgQuery}
-                      placeholder="Search plugins, or paste a GitHub link…"
-                      onChange={e=>{setPgQuery(e.target.value);setPgErr('');}}
-                      onKeyDown={e=>{if(e.key==='Enter'&&looksLikeLink)connectPlugin();}}/>
-                  </label>
-                  <Button disabled={!looksLikeLink||pgBusy} onClick={connectPlugin}>
-                    {pgBusy?'Connecting…':'Connect'}</Button>
-                </div>
-                {pgErr&&<div className="connect-error">{pgErr}</div>}
-                <div className="cb-checklist">
-                  {added.map(p=><div key={p.id} className="cb-checkrow">
-                    <span className="cb-check-ic">{p.manifest.icon}</span>
-                    <span className="cb-tile-tx">
-                      <span className="cb-tile-t">{p.manifest.name}
-                        <span className="cb-type-badge">{p.manifest.type}</span>
-                        <span className="cb-incl new">will be installed</span></span>
-                      <span className="cb-tile-s">{p.manifest.description}</span>
-                    </span>
-                    <button type="button" className="wz-plug-rm" title="Remove"
-                      onClick={()=>setAdded(a=>a.filter(x=>x.id!==p.id))}>
-                      <Ic n="x" style={{width:13,height:13}}/></button>
-                  </div>)}
-                  {builtins===null&&<div className="connect-busy"><span className="spin"/> Loading plugins…</div>}
-                  {builtins&&builtins.filter(match).map(p=>{
-                    const isTheme=p.manifest.type==='theme';
-                    return <label key={p.id} className={cx('cb-checkrow',!isTheme&&'ro')}>
-                      {/* built-ins ship with every workspace; only themes are a
-                          real choice here (they apply only when enabled) */}
-                      {isTheme
-                        ? <input type="checkbox" checked={!!selPlugins[p.id]}
-                            onChange={e=>setSelPlugins(s=>({...s,[p.id]:e.target.checked}))}/>
-                        : null}
-                      <span className="cb-check-ic">{p.manifest.icon}</span>
-                      <span className="cb-tile-tx">
-                        <span className="cb-tile-t">{p.manifest.name}
-                          <span className="cb-type-badge">{p.manifest.type}</span>
-                          {!isTheme&&<span className="cb-incl">included</span>}</span>
-                        <span className="cb-tile-s">{p.manifest.description}</span>
-                      </span>
-                    </label>;
-                  })}
-                  {(()=>{
-                    // community registry results — installs pin to the TESTED commit
-                    const regRows=searchIndex(registry||[],looksLikeLink?'':q)
-                      .filter(e=>!added.some(a=>a.id===e.id)&&!(builtins||[]).some(b=>b.id===e.id));
-                    return regRows.length>0&&<>
-                      <div className="cb-choose">From the plugin registry</div>
-                      {regRows.map(e=><div key={'reg-'+e.id} className="cb-checkrow ro">
-                        <span className="cb-check-ic">{e.icon||'🧩'}</span>
-                        <span className="cb-tile-tx">
-                          <span className="cb-tile-t">{e.name}
-                            <span className="cb-type-badge">{e.type}</span>
-                            {e.verified&&<span className="cb-incl">✓ verified</span>}</span>
-                          <span className="cb-tile-s">{e.description} · {e.repo}</span>
-                        </span>
-                        <Button size="sm" disabled={pgBusy}
-                          onClick={()=>connectUrl(installUrlFor(e))}>Install</Button>
-                      </div>)}
-                    </>;
-                  })()}
-                  {builtins&&!builtins.filter(match).length&&!added.length&&
-                    !searchIndex(registry||[],q).length&&
-                    <div className="cb-tile-s" style={{padding:'8px 2px'}}>No plugins match “{pgQuery}” —
-                      paste a GitHub link (github.com/user/plugin) to connect one.</div>}
-                </div>
-                <div className="cb-mode-hint">Built a plugin? <a className="cb-link"
-                    href={submitPluginUrl(looksLikeLink?pgQuery.trim():'')}
-                    target="_blank" rel="noopener noreferrer">Submit it to the registry</a> —
-                  automated tests run on submission and index it in minutes.</div>
-                </>;
-              })()}
-
               {stage.key==='pages'&&<div className="cb-checklist">
                 {STARTER_PAGES.map(p=><label key={p.id} className="cb-checkrow">
                   <input type="checkbox" checked={!!selPages[p.id]}
@@ -343,7 +226,7 @@ export function ConnectPanel({onLocalNew,onLocalExisting,onDriveNew,onDriveExist
 
               {stage.key==='where'&&<>
                 {storageTiles}
-                {!localOK&&<div className="cc-warn">Local folders need Chrome, Edge or Brave — Google Drive works everywhere.</div>}
+                {!localOK&&<FsHelp/>}
                 {error&&<div className="connect-error">{error}</div>}
                 {busy&&<div className="connect-busy"><span className="spin"/> Working…</div>}
               </>}
@@ -359,88 +242,5 @@ export function ConnectPanel({onLocalNew,onLocalExisting,onDriveNew,onDriveExist
           </>}
       </div>
     </div>,document.body)}
-  </div>;
-}
-
-export default function HomeScreen({pointer,list,busy,error,driveConnected,onConnectDrive,onDocs,onPlugins,onWelcome,theme,onToggleTheme,accent,onAccent,devMode,onDevMode,onOpen,onRemove,onReconnect,onLocalNew,onLocalExisting,onDriveNew,onDriveExisting}){
-  const known=list||[];
-  const lastId=pointer?pointer.id:null;
-  return <div className="home-screen has-fixed-foot">
-    <div className="home-aurora" aria-hidden="true">
-      <span className="orb o1"/><span className="orb o2"/><span className="orb o3"/><span className="orb o4"/>
-      <span className="home-grid"/>
-    </div>
-    <SiteNavbar links={[
-      {label:'Welcome',onClick:onWelcome},
-      {label:'Docs',onClick:onDocs},
-      {label:'Plugins',onClick:onPlugins},
-    ]}/>
-    <div className="home-inner">
-      <h1 className="home-title home-rise" style={{animationDelay:'60ms'}}>
-        Your notes, as plain&nbsp;<span className="grad">Markdown</span>.
-      </h1>
-      <p className="home-sub home-rise" style={{animationDelay:'120ms'}}>
-        {known.length?'Open a workspace you’ve connected before, or start a new one.'
-          :'Connect a workspace to get started.'} Everything you write is saved as ordinary
-        folders and <code>.md</code> files — readable and usable even if this app goes away.
-      </p>
-
-      <div className={cx('home-columns',known.length>0&&'two-col')}>
-        {known.length>0&&<div className="home-col home-rise" style={{animationDelay:'180ms'}}>
-          <div className="home-label home-label-row">
-            <span>Your workspaces</span>
-            <button type="button"
-              className={cx('drive-cloud',driveConnected?'on':'off')}
-              disabled={busy} onClick={onConnectDrive}
-              title={driveConnected?'Google Drive connected — click to refresh':'Click to connect to Google Drive'}
-              aria-label={driveConnected?'Google Drive connected — click to refresh':'Connect to Google Drive'}>
-              <Ic n="cloud" style={{width:24,height:24}}/>
-              <span className="drive-cloud-badge">
-                <Ic n={driveConnected?'check':'x'} style={{width:10,height:10}}/>
-              </span>
-            </button>
-          </div>
-          <div className="home-ws-list">
-            {known.map(ws=>{
-              const isLocal=ws.type==='local';
-              const isLast=ws.id===lastId;
-              return <div key={ws.id} className={cx('home-ws-row',isLast&&'last')}
-                onClick={()=>!busy&&onOpen(ws)}>
-                <div className={cx('home-ws-ava',isLocal?'local':'drive')}>{isLocal?'💻':GDRIVE.emoji}</div>
-                <div className="home-ws-meta">
-                  <div className="home-ws-name">{ws.name}
-                    {isLast&&<span className="home-ws-badge">Last used</span>}
-                  </div>
-                  <div className="home-ws-type">
-                    {isLocal?'Local folder':'Google Drive'}
-                    {isLocal&&ws.accessible===false?' · needs access':''}
-                  </div>
-                </div>
-                <button className="btn primary sm" disabled={busy}
-                  onClick={e=>{e.stopPropagation();onOpen(ws);}}>Open</button>
-                <button className="btn ghost sm home-ws-unlink"
-                  title="Unlink — remove from this list (your files are NOT deleted)"
-                  disabled={busy} onClick={e=>{e.stopPropagation();onRemove(ws);}}>
-                  <Ic n="unlink" style={{width:13,height:13}}/> Unlink
-                </button>
-              </div>;
-            })}
-          </div>
-          {error&&<div className="connect-error" style={{marginTop:10}}>{error}</div>}
-        </div>}
-
-        <div className="home-col home-rise" style={{animationDelay:'240ms'}}>
-          <div className="home-label">{known.length?'Connect another':'Connect a workspace'}</div>
-          <ConnectPanel onLocalNew={onLocalNew} onLocalExisting={onLocalExisting}
-            onDriveNew={onDriveNew} onDriveExisting={onDriveExisting} busy={busy}
-            devMode={devMode} onDevMode={onDevMode}
-            theme={theme} onToggleTheme={onToggleTheme} accent={accent} onAccent={onAccent}
-            error={known.length?'':error}/>
-        </div>
-      </div>
-
-    </div>
-    <SiteFooter theme={theme} onToggleTheme={onToggleTheme}
-      accent={accent} onAccent={onAccent} delay="300ms"/>
   </div>;
 }

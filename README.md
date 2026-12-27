@@ -2,71 +2,44 @@
 
 **Version 3.0.0**
 
-A fast, block-based, Notion-style workspace built with **Vite + React 18**. There
-are no accounts and no backend. Everything you write is stored as **ordinary
-folders and Markdown files** — either in a folder on your computer or mirrored to
-your Google Drive — so your data stays readable and usable even if this app goes
-away.
+Open any folder or any file on your computer and read or edit it in place.
+Built with **Vite + React 18**. There are no accounts and no backend, and
+nothing is copied or converted: your files stay ordinary files where they are.
 
 ---
 
 ## Highlights
 
-- **Welcome page** — first-time visitors (no workspace data in the browser) get
-  a website-style landing that explains the app, with **Get Started**, **About**
-  and **Self-hosting** pages; returning users go straight to the start page.
-- **Try the demo** — a one-click, in-memory sandbox workspace;
-  nothing is saved until you choose **Keep this workspace**, which converts it
-  (content included) into a real Local or Drive workspace.
-- **Your data is just files** — pages are plain `.md` files with a little YAML
-  frontmatter; folders mirror the page hierarchy. Open them in any editor.
-- **No account, no login, no cloud lock-in** — nothing is sent anywhere except
-  (optionally) your own Google Drive.
-- **Two workspace types** — a **Local** folder (via the File System Access API)
-  or **Google Drive** (a real, browsable folder in your Drive).
-- **Block editor** — text, headings, to-dos, lists, toggles, quotes, callouts,
-  dividers, code blocks, images and file attachments. Inline formatting via a
-  right-click menu: bold, italic, underline, strikethrough, code, text colour
-  and highlight; bare URLs become clickable links automatically.
-- **Nested pages & folders** — infinite page hierarchy, mirrored as nested
-  folders on disk; folders are plain directories that group pages without
-  content of their own.
-- **Two kinds of tables** — a **simple table** (plain rows & columns, stored
-  as a GFM markdown table) and a **smart table** (multi-view database with
-  table, board, gallery, list and calendar views, where every row is a page).
-- **Per-page table of contents** — a floating "On this page" rail with
-  click-to-scroll and scrollspy, toggled from the page menu.
-- **Templates you can share** — save any page as a template, import templates
-  from `.md` files, or connect a public GitHub repo as a template repository.
-- **Appearance control** — 7 accent colors, font size, and Google Fonts
-  imported by name, applied across the whole workspace.
-- **Slash commands, instant search, favorites, trash & archive, templates,
-  dark mode, live word/paragraph/block counts and keyboard shortcuts.**
-- **Installable PWA** — install it to your desktop or phone and launch it in its
-  own window; a service worker caches the app shell so it opens offline (your
-  data is already local files or Drive).
-- **Plugins** — extend it like an editor: typed plugins (custom pages, file
-  handlers, CSS themes) as plain folders with per-hash consent and revocable
-  permissions, a community **plugin registry** with automated testing, an
-  in-app **Plugin Store**, and a VS Code-style **Extensions view**.
-- **Code layout** — Developer mode adds a VS Code-style layout: explorer,
-  tabs, breadcrumbs, an Extensions panel, and a **real terminal** via a
-  local Docker bridge. Smart pages can flip to their raw on-disk `.md`.
-- **Guided setup** — creating a workspace is a stepped wizard: name, layout,
-  theme, plugins and starter pages.
-- **Import keeps files as they are** — Markdown, text and code files land
-  verbatim; Word, Excel and PowerPoint documents are stored byte-for-byte in
-  `Upload/`. Nothing is ever converted.
-- **Word documents are editable** — `.docx` opens on a page-style canvas with a
-  formatting toolbar (headings, bold/italic/underline, lists, alignment) and
-  saves back to the real file. Saving preserves every other part of the
-  package, re-emits content it can't model (images, fields) as the original
-  XML, and keeps each run's own fonts, sizes and colours. `.xlsx` and `.pptx`
-  are read-only previews.
-- **Homepage** — a top navbar with in-app **Docs** and the **Plugin Store**,
-  a Google Drive connection indicator, and a dark/light switch. Defaults to
-  dark mode with a rose accent.
-- **Live save status** — a Saved / Saving… / Unsaved indicator next to the storage badge.
+- **Open folder / Open file** — the start screen has two buttons and a list of
+  recent folders and files. Any folder opens as it is; a single file opens on
+  its own.
+- **Every file is listed** — text, code and Markdown are editable in place;
+  PDFs, images, audio and video open read-only in the browser's own viewer;
+  Word documents open in an editor that saves back to the real `.docx`;
+  Excel and PowerPoint are read-only previews. Anything else shows a clear
+  "Not supported" screen with the reason and a **Show as text** fallback.
+- **Fast on big folders** — opening a folder only lists it; a file is read
+  the first time you open it, so a folder with thousands of files opens at
+  once. Renaming a file renames the real file, and a new file never takes a
+  name that already exists.
+- **One shell** — file tree on the left, open files as tabs, and the file in
+  the middle. Add more folders to the sidebar, each saving to itself.
+- **Write / Preview** — one toggle in the top bar. Preview locks every file:
+  nothing can be typed, changed or saved, while selecting, copying and links
+  still work. Markdown shows its rendered page.
+- **Custom CSS** — upload one `.css` file in Settings → Appearance to change
+  the colours, the look or the layout of the whole app. A starter file lists
+  the colour tokens and the regions of the shell; `?safe` in the address
+  skips it.
+- **Notes pages** — block pages (headings, to-dos, toggles, callouts, code,
+  images, tables) and multi-view databases are file types you can create;
+  they are saved as Markdown with YAML frontmatter.
+- **Helpful when it can't work** — if the browser can't open local files, a
+  card explains why and gives the steps to fix it (for example the Brave
+  setting), or says plainly that the browser isn't supported.
+- **Google Drive** — existing Drive folders made by Workspace still open.
+- **Installable PWA**, dark and light themes, 7 accent colours, Google Fonts,
+  instant search, and a Motion on/off switch.
 
 ---
 
@@ -77,9 +50,10 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:5173 and click **Try the demo**, or pick **Local folder**
-or **Google Drive** from the homepage. Local folders require a Chromium browser
-(Chrome, Edge, Brave); Google Drive works everywhere.
+Open http://localhost:5173 and click **Open folder** or **Open file**.
+Local folders and files need Chrome or Edge. In Brave, first enable
+`brave://flags/#file-system-access-api`. Firefox and Safari can only use
+Google Drive.
 
 | Command           | Description                          |
 |-------------------|--------------------------------------|
@@ -158,8 +132,6 @@ There is **no JSON** anywhere in your data.
 ```
 index.html          Boot screen, root mount point, PWA manifest + meta tags
 vite.config.js      Vite config (vendor chunk splitting)
-registry/           Plugin-registry scaffold — push to its own repo; issues
-                    submit plugins, Actions auto-test & index them (links only)
 public/             Static assets copied to the site root
   manifest.webmanifest  PWA web app manifest (name, icons, colors, display)
   sw.js                 Service worker (offline app-shell cache)
@@ -168,18 +140,17 @@ src/
   main.jsx          Entry point + service-worker registration
   App.jsx           Restores theme, renders the workspace
   workspace.jsx     App shell: modals, connection & persistence, page ops
-  plugins.jsx       Plugin loader & consent gate (lazy chunk)
   styles.css        Theme tokens, components, dark mode
   layouts/
-    layout.jsx      Layout mode (Home ⟷ Code) state + the AppLayout switch
-    homelayout.jsx  Notion-style Home layout: sidebar, topbar, special pages
-    codelayout.jsx  VS Code-style Code layout (lazy chunk, xterm terminal)
+    layout.jsx      BootScreen (the loading screen)
+    homelayout.jsx  The shell: sidebar tree, tabs, topbar, Home/Trash pages
   pages/
-    welcome.jsx     Marketing landing for first-time visitors
-    start.jsx       Start page: workspace list + the create/connect wizard
+    open.jsx        Start screen: Open folder · Open file · Recent
+    start.jsx       The connect / create dialog used inside the app
     sitepages.jsx   Docs, About & Self-hosting pages (lazy-loaded chunk)
   components/
     Navbar.jsx      Shared site navbar + footer (welcome/start pages)
+    FsHelp.jsx      Why files can't be opened here + how to fix it
     SlashMenu.jsx   The "/" command menu
     ContextMenu.jsx Generic right-click menu primitive
     RightClickMenu.jsx  Block right-click menu + format toolbar
@@ -187,14 +158,13 @@ src/
   views/
     smart.jsx       Block editor (smart pages) + databases
     markdown.jsx    Simple raw-markdown page editor
-    coderpage.jsx   IDE-style editor page (source of the built-in plugin)
-    officepage.jsx  Word/Excel/PowerPoint viewer (built-in plugin; reads
-                    OOXML with no dependencies)
+    coderpage.jsx   Code / text file editor
+    officepage.jsx  Word editor + Excel/PowerPoint viewer (reads OOXML with
+                    no dependencies)
+    fileview.jsx    Read-only viewer for PDFs, images, audio and video
   services/
-    plugin.js       Plugin-type registry (page, theme; planned: layout, …)
-    filehandler.js  File-extension → handler/plugin resolution
     spellcheck.js   Offline spell-check dictionary + suggestions
-    theme.js        Accent colors, fonts, Google Fonts loading
+    theme.js        Accent colors, fonts, Google Fonts loading, custom CSS
   storage/
     markdown.js     Workspace ⇄ folder-of-Markdown serialization (pure)
     localfs.js      Local folder storage (File System Access API + IndexedDB)

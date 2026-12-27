@@ -12,6 +12,7 @@ import {
   createLocalWorkspaceFolder,
   relinkAndRegisterDirectory,
   openExistingDirectory,
+  openSingleFile,
   loadLocalWorkspaceIndex,
   readWorkspaceTree,
   writeWorkspaceTreeNow,
@@ -20,12 +21,13 @@ import {
   removeLocalWorkspaceRecord,
   readRawProjectTree,
   writeRawProject,
+  readRawFile,
+  writeRawFile,
+  loadRawNode,
   remapRawProjectIds,
   writeLocalUploadFile,
   deleteLocalUploadFile,
   readLocalUploadURL,
-  writeLocalPlugin,
-  deleteLocalPlugin,
 } from './storage/localfs.js';
 
 /* Turn a permission-failure reason into a human-readable message. */
@@ -49,8 +51,6 @@ import {
   writeGdriveWorkspaceTree, readGdriveWorkspaceTree,
   writeDriveUpload, deleteDriveWorkspace,
   readDriveWorkspaceMeta, renameDriveWorkspace, updateDriveWorkspaceDescription,
-  writeDrivePlugin,
-  deleteDrivePlugin,
 } from './storage/cloudstorage.js';
 import {
   readActivePointer, writeActivePointer, clearActivePointer,
@@ -65,18 +65,19 @@ import {
   CMDS, SHORTCUTS, fmtShortcut, APP_VERSION,
   DASH_ID, TEMPLATES_ID,
   Ic, MdMark, NodeMark,
-  newDB, buildSeed,
+  newDB,
   Editor, RowPeek,
 } from './views/smart.jsx';
 import MarkdownEditor from './views/markdown.jsx';
+import FileView, { HtmlPreview, isHtml } from './views/fileview.jsx';
 import CustomSelect from './components/ui/select.jsx';
 import { GitHubIcon } from './components/Navbar.jsx';
-import { ACCENT_COLORS, FONT_OPTIONS, FONT_SIZES, fontStack, fontScale, ensureGoogleFont } from './services/theme.js';
-import WelcomePage from './pages/welcome.jsx';
-import HomeScreen, { ConnectPanel } from './pages/start.jsx';
-import { useLayoutMode, AppLayout, BootScreen } from './layouts/layout.jsx';
+import { ACCENT_COLORS, FONT_OPTIONS, FONT_SIZES, fontStack, fontScale, ensureGoogleFont, getUserCss, setUserCss, STARTER_CSS } from './services/theme.js';
+import OpenPage from './pages/open.jsx';
+import { ConnectPanel } from './pages/start.jsx';
+import { BootScreen } from './layouts/layout.jsx';
 import HomeLayout, { TEMPLATES } from './layouts/homelayout.jsx';
-import { DEFAULT_HANDLER_EXTS, resolveHandler as resolveFileHandler, splitNameBinding } from './services/filehandler.js';
+import CoderPage from './views/coderpage.jsx';
 
 
 /* =========================================================================
@@ -129,74 +130,6 @@ const TOUR_STEPS=[
     body:"Ctrl+K to search · Ctrl+N for a new page · / for blocks · Ctrl+/ for all shortcuts. Restart this tour any time from Settings → Tutorial. Happy building!"},
 ];
 
-function TutorialOverlay({onComplete,onSkip}){
-  const [step,setStep]=React.useState(0);
-  const [spotRect,setSpotRect]=React.useState(null);
-  const cur=TOUR_STEPS[step];
-  const isLast=step===TOUR_STEPS.length-1;
-  const hasTarget=!!cur.target;
-
-  React.useEffect(()=>{
-    if(!cur.target){setSpotRect(null);return;}
-    const el=document.querySelector(cur.target);
-    if(el){
-      const r=el.getBoundingClientRect();
-      setSpotRect({top:r.top-8,left:r.left-8,width:r.width+16,height:r.height+16});
-    } else setSpotRect(null);
-  },[step]);
-
-  function cardStyle(){
-    const W=330,PAD=20;
-    if(!spotRect||!hasTarget) return {top:'50%',left:'50%',transform:'translate(-50%,-50%)'};
-    const pos=cur.pos;
-    if(pos==='right') return {
-      top:Math.max(16,Math.min(spotRect.top,window.innerHeight-280)),
-      left:Math.min(spotRect.left+spotRect.width+PAD,window.innerWidth-W-16),
-    };
-    if(pos==='bottom'||pos==='bottom-left') return {
-      top:Math.min(spotRect.top+spotRect.height+PAD,window.innerHeight-280),
-      left:Math.max(16,Math.min(window.innerWidth-W-16,spotRect.left)),
-    };
-    if(pos==='top') return {
-      bottom:Math.max(16,window.innerHeight-spotRect.top+PAD),
-      left:Math.max(16,Math.min(window.innerWidth-W-16,spotRect.left)),
-    };
-    return {top:'50%',left:'50%',transform:'translate(-50%,-50%)'};
-  }
-
-  return <div className={cx('tutorial-overlay',!hasTarget&&'tour-dim')}>
-    {spotRect&&<div className="tutorial-spotlight" style={spotRect}/>}
-    <div className="tutorial-card" style={cardStyle()}>
-      <div className="tc-prog">
-        {TOUR_STEPS.map((_,i)=><div key={i} className={cx('tc-dot',i===step&&'on',i<step&&'done')}/>)}
-      </div>
-      <div className="tc-icon">{cur.icon}</div>
-      <div className="tc-title">{cur.title}</div>
-      <div className="tc-body">{cur.body}</div>
-      <div className="tc-actions">
-        <button className="btn ghost" style={{fontSize:12,color:'var(--text-3)'}}
-          onClick={onSkip}>Skip tour</button>
-        <div style={{display:'flex',gap:8,alignItems:'center'}}>
-          {step>0&&<button className="btn ghost" onClick={()=>setStep(s=>s-1)}>← Back</button>}
-          <button className="btn primary"
-            onClick={()=>isLast?onComplete():setStep(s=>s+1)}>
-            {isLast?'Get started 🚀':'Next →'}
-          </button>
-        </div>
-      </div>
-    </div>
-  </div>;
-}
-
-/* =========================================================================
-   PART 5 — Modals, App
-   (the sidebar, topbar and built-in full pages live in ./layouts/homelayout.jsx)
-   ========================================================================= */
-
-/* ---------------- Search modal ---------------- */
-/* =========================================================================
-   FILE IMPORT HELPERS
-   ========================================================================= */
 function inlineToHtml(t){
   return (t||'')
     .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
@@ -387,15 +320,15 @@ function ProjectModal({projects,onAttach,onImport,onNewWorkspace,onClose}){
   return <div className="overlay" onClick={onClose}>
     <div className="modal" onClick={e=>e.stopPropagation()} style={{maxWidth:440}}>
       <div className="modal-h">
-        <h3>Add a project</h3>
+        <h3>Add a folder</h3>
         <button className="x" onClick={onClose}><Ic n="x"/></button>
       </div>
       <div style={{padding:'18px 22px 22px',display:'flex',flexDirection:'column',gap:12}}>
         <button className="proj-opt" onClick={onAttach}>
           <span className="proj-opt-ic">📁</span>
           <span className="proj-opt-tx">
-            <b>Add a folder as a project</b>
-            <small>Pick any folder on this computer — its files show as pages in their own
+            <b>Add a folder to the sidebar</b>
+            <small>Pick any folder on this computer — its files show in their own
               sidebar section, and edits save back to the real files. The folder itself
               stays exactly where it is.</small>
           </span>
@@ -405,8 +338,8 @@ function ProjectModal({projects,onAttach,onImport,onNewWorkspace,onClose}){
           <div className="proj-opt-row">
             <span className="proj-opt-ic">📥</span>
             <span className="proj-opt-tx">
-              <b>Import a folder’s pages into…</b>
-              <small>Copies the pages into the project you choose. The original folder is left untouched.</small>
+              <b>Copy a folder’s files into…</b>
+              <small>Copies its text files into the folder you choose. The original folder is left untouched.</small>
             </span>
           </div>
           <div className="proj-opt-actions">
@@ -422,8 +355,8 @@ function ProjectModal({projects,onAttach,onImport,onNewWorkspace,onClose}){
         <button className="proj-opt" onClick={onNewWorkspace}>
           <span className="proj-opt-ic">🗂️</span>
           <span className="proj-opt-tx">
-            <b>Open as a new workspace instead</b>
-            <small>Switch away to that folder as its own separate workspace.</small>
+            <b>Open a different folder instead</b>
+            <small>Close this one and open another folder on its own.</small>
           </span>
         </button>
       </div>
@@ -470,7 +403,7 @@ function SearchModal({nodes,openPage,onClose}){
     <div className="modal" style={{width:620}} onClick={e=>e.stopPropagation()}>
       <div className="search-in">
         <Ic n="search"/>
-        <input ref={inRef} placeholder="Search pages and content…" value={q}
+        <input ref={inRef} placeholder="Search files and their content…" value={q}
           onChange={e=>{setQ(e.target.value);setHi(0);}}
           onKeyDown={e=>{
             if(e.key==='ArrowDown'){e.preventDefault();setHi(h=>Math.min(h+1,results.length-1));}
@@ -542,7 +475,7 @@ function PromptModal({title,placeholder,onConfirm,onClose}){
 }
 
 /* ---------------- Create Workspace Modal (cloud vs local) ---------------- */
-function CreateWorkspaceModal({onLocalNew,onLocalExisting,onDriveNew,onDriveExisting,onClose,keepDemo}){
+function CreateWorkspaceModal({onLocalNew,onLocalExisting,onOpenFile,onDriveNew,onDriveExisting,onClose,keepDemo}){
   const [busy,setBusy]=useState(false);
   const [err,setErr]=useState('');
   const wrap=fn=>async(...a)=>{ setErr('');setBusy(true);
@@ -563,6 +496,7 @@ function CreateWorkspaceModal({onLocalNew,onLocalExisting,onDriveNew,onDriveExis
         <ConnectPanel
           onLocalNew={wrap(async (n,d)=>{ await onLocalNew(n,d); })}
           onLocalExisting={wrap(async()=>{ await onLocalExisting(); })}
+          onOpenFile={onOpenFile&&wrap(async()=>{ await onOpenFile(); })}
           onDriveNew={wrap(async (n,d)=>{ await onDriveNew(n,d); })}
           onDriveExisting={wrap(async()=>{ await onDriveExisting(); })}
           busy={busy} error={err}/>
@@ -838,71 +772,15 @@ const SETTINGS_TABS=[
   {id:'general',   label:'General',   icon:'settings'},
   {id:'theme',     label:'Appearance', icon:'sun'},
   {id:'templates', label:'Templates', icon:'template'},
-  {id:'plugins',   label:'Plugins',   icon:'plug'},
-  {id:'handlers',  label:'File handlers', icon:'doc'},
   {id:'about',     label:'About',     icon:'info'},
 ];
 
-/* Ready-made prompt users paste into an AI assistant to generate a plugin.
-   Keep in sync with the real contract in plugins.jsx. */
-const PLUGIN_AI_PROMPT=`Create a plugin for "Workspace" (a Notion-style app whose pages are plain files).
-A plugin is one folder of files:
-
-my-plugin/
-├── manifest.json   (required)
-├── page.jsx        (required entry — default-exports a React component)
-├── lib.js          (optional extra modules, imported as './lib.js')
-└── styles.css      (optional; plain CSS, auto-scoped to this plugin)
-
-manifest.json:
-{
-  "id": "my-plugin",
-  "name": "My Plugin",
-  "version": "1.0.0",
-  "type": "page",       ← plugin type: "page" (custom page / file handler) or "theme" (a CSS-only skin: no entry, add "styles": "theme.css"). Planned: layout, icons, syntax, components.
-  "layout": "all",      ← which app layout it works in: "home", "code" or "all"
-  "entry": "page.jsx",
-  "icon": "🧩",
-  "description": "One line describing it",
-  "apiVersion": 1,
-  "handles": [".csv"],   ← ONLY for file-handler plugins: the file types it opens. Omit for a custom page plugin.
-  "permissions": []      ← ONLY what you actually use: "pages:read" (api.listPages), "pages:navigate" (api.openPage), "files:read" (api.readFile), "files:write" (api.writeFile). The user sees and can revoke these.
-}
-The complete, up-to-date permission list lives in docs/PERMISSIONS.md in the
-Workspace repository (github.com/MohanViswagnaMR/Workspace) and in the app's
-Docs page under "Plugins & permissions" — check it before declaring anything.
-
-The component contract — page.jsx must contain:
-  export default function Page({ data, setData, node, api }) { ... }
-- CUSTOM PAGE plugin (no "handles"): data is a JSON object stored in the page's file.
-  Call setData(nextObject) with the FULL next state to save. Default everything —
-  data starts as {} on a new page.
-- FILE-HANDLER plugin (with "handles"): data is the file's raw text (a string).
-  Call setData(newText) with the full new text. Whatever you save is written to the
-  user's real file byte-for-byte — never corrupt the format.
-- node = { id, title, ext }.  api = { listPages(), openPage(id), theme: 'light'|'dark' }.
-  api.listPages/api.openPage THROW unless the matching permission is declared in
-  manifest.json AND granted by the user — declare only what you call, and don't
-  crash the page if an api call throws (wrap in try/catch).
-
-Hard rules:
-- Imports: ONLY 'react' and relative files inside the plugin folder ('./lib.js').
-  No other npm packages, no CDN/network imports. JSX and React hooks are fine.
-- styles.css: use the app's CSS variables for colors so both themes work:
-  var(--text) var(--text-2) var(--text-3) var(--bg-card) var(--bg-input)
-  var(--border) var(--accent) var(--mono).
-- Never crash on empty/undefined data.
-
-TASK: <describe the plugin you want — e.g. "open .csv files as a sortable, editable table">
-
-Output every file in full, each in its own code block, starting with manifest.json.`;
 function SettingsModal({theme,setTheme,accent,setAccent,font,setFont,description,setDescription,
-  pageBgUrl,onUploadBg,onClearBg,nodeCount,activeWorkspace,onGoHome,onClose,onRestartTutorial,
+  pageBgUrl,onUploadBg,onClearBg,nodeCount,activeWorkspace,onGoHome,onClose,
   onOpenTemplates,customTemplates,onUseTemplate,onRemoveTemplate,
   templateRepo,setTemplateRepo,onImportTemplates,onAddRepoTemplate,
   fontSize,setFontSize,customFonts,onAddFont,onRemoveFont,
-  plugins,fileHandlers,fileHandlersCode,setFileHandler,fileExts,onAddPlugin,onAddPluginFiles,onTogglePlugin,onUninstallPlugin,
-  devMode,setDevMode}){
+  }){
   const bgInput=React.useRef();
   const tplInput=React.useRef();
   const [tab,setTab]=React.useState('general');
@@ -915,84 +793,17 @@ function SettingsModal({theme,setTheme,accent,setAccent,font,setFont,description
   const [gfInput,setGfInput]=React.useState('');
   const [gfBusy,setGfBusy]=React.useState(false);
   const [gfErr,setGfErr]=React.useState('');
-  /* plugin install state (GitHub URL / folder upload) */
-  const [pgUrl,setPgUrl]=React.useState('');
-  const [pgBusy,setPgBusy]=React.useState(false);
-  const [pgErr,setPgErr]=React.useState('');
-  const [pgOk,setPgOk]=React.useState('');
-  const [pgWarn,setPgWarn]=React.useState('');
-  const [aiCopied,setAiCopied]=React.useState(false);
-  const plugDirInput=React.useRef();
-  /* a Code-layout plugin installed while Developer mode is off would never
-     render — warn right away instead of leaving a dead plugin */
-  const warnIfCodeOnly=entry=>{
-    if((entry.manifest.layout||'all')==='code'&&!devMode)
-      setPgWarn(`“${entry.manifest.name}” is a Code-layout plugin, but Developer mode is off — its pages won't open until you enable Developer mode (Settings → General).`);
-  };
-  const installPlugin=async()=>{
-    if(!pgUrl.trim()||pgBusy) return;
-    setPgBusy(true); setPgErr(''); setPgOk(''); setPgWarn('');
+  /* custom stylesheet (Appearance tab) */
+  const cssInput=React.useRef();
+  const [userCss,setUserCssState]=React.useState(getUserCss);
+  const [cssErr,setCssErr]=React.useState('');
+  const uploadCss=async file=>{
+    if(!file) return;
+    setCssErr('');
     try{
-      const entry=await onAddPlugin(pgUrl.trim());
-      setPgOk(`Installed “${entry.manifest.name}” — find it under the 🧩 button in the sidebar.`);
-      warnIfCodeOnly(entry);
-      setPgUrl('');
-    }catch(e){ setPgErr(e.message||String(e)); }
-    finally{ setPgBusy(false); }
-  };
-  const uploadPluginFolder=async fileList=>{
-    const arr=[...(fileList||[])];
-    if(!arr.length||pgBusy) return;
-    setPgBusy(true); setPgErr(''); setPgOk(''); setPgWarn('');
-    try{
-      const files={};
-      for(const f of arr){
-        const parts=(f.webkitRelativePath||f.name).split('/');
-        if(parts.length!==2) continue;   // only files DIRECTLY inside the picked folder
-        if(!/\.(json|jsx?|css|md)$/i.test(f.name)||f.size>512*1024) continue;
-        files[f.name]=await f.text();
-      }
-      if(!files['manifest.json'])
-        throw new Error('No manifest.json directly inside that folder — pick the plugin folder itself.');
-      let man={};
-      try{ man=JSON.parse(files['manifest.json']); }
-      catch(_){ throw new Error('manifest.json is not valid JSON.'); }
-      const folderName=(arr[0].webkitRelativePath||'').split('/')[0];
-      const pid=String(man.id||folderName||'plugin')
-        .replace(/[^\w.-]+/g,'-').replace(/^[-.]+|[-.]+$/g,'')||'plugin';
-      const entry=await onAddPluginFiles({id:pid,files});
-      setPgOk(`Installed “${entry.manifest.name}” — find it under the 🧩 button in the sidebar.`);
-      warnIfCodeOnly(entry);
-    }catch(e){ setPgErr(e.message||String(e)); }
-    finally{ setPgBusy(false); if(plugDirInput.current) plugDirInput.current.value=''; }
-  };
-  const copyAiPrompt=()=>{
-    navigator.clipboard?.writeText(PLUGIN_AI_PROMPT)
-      .then(()=>{ setAiCopied(true); setTimeout(()=>setAiCopied(false),2000); });
-  };
-  /* custom file-type input (File handlers tab) */
-  const [newExt,setNewExt]=React.useState('');
-  const newExtClean=newExt.trim().replace(/^\./,'').toLowerCase();
-  const newExtValid=/^[a-z0-9]{1,12}$/.test(newExtClean);
-  const addCustomExt=()=>{
-    if(!newExtValid) return;
-    setFileHandler(newExtClean,'text');   // appears in the table; pick a plugin there
-    setNewExt('');
-  };
-  /* per-plugin permission grants — key format shared with plugins.jsx */
-  const [permTick,setPermTick]=React.useState(0);
-  const grantsOf=p=>{
-    try{
-      const s=JSON.parse(localStorage.getItem('wsPluginPerms:'+p.id)||'null');
-      if(s&&typeof s==='object'&&!Array.isArray(s)) return s;
-    }catch(_){}
-    return Object.fromEntries((p.manifest.permissions||[]).map(k=>[k,true]));
-  };
-  const togglePerm=(p,k)=>{
-    const g=grantsOf(p);
-    g[k]=g[k]===false;
-    try{ localStorage.setItem('wsPluginPerms:'+p.id,JSON.stringify(g)); }catch(_){}
-    setPermTick(t=>t+1);
+      const u={name:file.name,css:await file.text()};
+      setUserCss(u); setUserCssState(u);
+    }catch(e){ setCssErr(e.message||String(e)); }
   };
   const addFont=async()=>{
     if(!gfInput.trim()||gfBusy) return;
@@ -1019,46 +830,30 @@ function SettingsModal({theme,setTheme,accent,setAccent,font,setFont,description
   },[tab]);  // eslint-disable-line react-hooks/exhaustive-deps
   const body=
     tab==='general'?<>
-      <div className="set-row set-row-col">
-        <div className="sr-l"><b>Description</b><small>A short note about this workspace (saved in info.md).</small></div>
+      {!activeWorkspace?.raw&&<div className="set-row set-row-col">
+        <div className="sr-l"><b>Description</b><small>A short note about this folder.</small></div>
         <input className="fld" style={{width:'100%',boxSizing:'border-box',marginTop:8}}
           placeholder="Description (optional)" value={description||''}
           onChange={e=>setDescription(e.target.value)}/>
-      </div>
+      </div>}
       <div className="set-row">
-        <div className="sr-l"><b>Pages</b><small>Total pages & databases in this workspace.</small></div>
+        <div className="sr-l"><b>Files</b><small>Files and folders open here.</small></div>
         <span>{nodeCount}</span>
       </div>
       <div className="set-row">
         <div className="sr-l"><b>Storage</b><small>{activeWorkspace?.type==='gdrive'?'Mirrored to your Google Drive as Markdown files.':'Saved on this computer as Markdown files.'}</small></div>
         <span style={{color:'var(--text-3)'}}>{activeWorkspace?.type==='gdrive'?'Google Drive':'Local'}</span>
       </div>
-      <div className="set-row">
-        <div className="sr-l"><b>App mode</b><small><b>Workspace</b> is the normal
-          workspace. <b>Developer</b> unlocks the Code layout — the Home ⟷ Code
-          switch at the top of the sidebar, with the file explorer, tabs and
-          terminal — and everything the workspace already does keeps working.
-          Code-layout plugins need it.</small></div>
-        <CustomSelect value={devMode?'developer':'workspace'}
-          onChange={v=>setDevMode(v==='developer')} options={[
-            {value:'workspace', label:'Workspace'},
-            {value:'developer', label:'Developer'},
-          ]}/>
-      </div>
-      <div className="set-row">
-        <div className="sr-l"><b>Tutorial</b><small>Replay the guided tour of the workspace.</small></div>
-        <button className="btn ghost" onClick={onRestartTutorial}>Start tour</button>
-      </div>
       <div className="set-row" style={{borderBottom:'none'}}>
-        <div className="sr-l"><b>Workspace</b><small>Close this workspace and return to the homepage.</small></div>
-        <button className="btn ghost" onClick={onGoHome}>Close workspace</button>
+        <div className="sr-l"><b>Close</b><small>Close what is open and go back to the start screen.</small></div>
+        <button className="btn ghost" onClick={onGoHome}>Close</button>
       </div>
     </>
     :tab==='theme'?<>
-      <div className="set-row set-bg-row">
+      {!activeWorkspace?.raw&&<div className="set-row set-bg-row">
         <div className="sr-l">
           <b>Page background</b>
-          <small>Upload a photo to show behind your pages. Stored in the workspace’s Upload/ folder.</small>
+          <small>Upload a photo to show behind your files. Stored in the folder’s Upload/ sub-folder.</small>
           <div className="set-bg-actions">
             <input ref={bgInput} type="file" accept="image/*" style={{display:'none'}}
               onChange={e=>{const f=e.target.files?.[0]; if(f) onUploadBg(f); e.target.value='';}}/>
@@ -1072,7 +867,7 @@ function SettingsModal({theme,setTheme,accent,setAccent,font,setFont,description
           style={pageBgUrl?{background:`center/cover no-repeat url("${pageBgUrl}")`}:undefined}>
           {pageBgUrl?'':'No background'}
         </div>
-      </div>
+      </div>}
       <div className="set-row">
         <div className="sr-l"><b>Mode</b><small>Switch between light and dark interface.</small></div>
         <CustomSelect value={theme} onChange={setTheme} options={[
@@ -1093,13 +888,13 @@ function SettingsModal({theme,setTheme,accent,setAccent,font,setFont,description
         </div>
       </div>
       <div className="set-row">
-        <div className="sr-l"><b>Font</b><small>Typeface used for your page content.</small></div>
+        <div className="sr-l"><b>Font</b><small>Typeface used for your content.</small></div>
         <CustomSelect value={font||'default'} onChange={setFont}
           options={[...FONT_OPTIONS.map(f=>({value:f.id,label:f.label})),
             ...(customFonts||[]).map(n=>({value:'g:'+n,label:n}))]}/>
       </div>
       <div className="set-row">
-        <div className="sr-l"><b>Font size</b><small>Size of your page content text.</small></div>
+        <div className="sr-l"><b>Font size</b><small>Size of your content text.</small></div>
         <CustomSelect value={fontSize||'default'} onChange={setFontSize}
           options={FONT_SIZES.map(f=>({value:f.id,label:f.label}))}/>
       </div>
@@ -1122,6 +917,22 @@ function SettingsModal({theme,setTheme,accent,setAccent,font,setFont,description
             <button title={`Remove ${n}`} onClick={()=>onRemoveFont(n)}><Ic n="x" style={{width:11,height:11}}/></button>
           </span>)}
         </div>}
+      </div>
+      <div className="set-row" style={{alignItems:'flex-start'}}>
+        <div className="sr-l"><b>Custom CSS</b><small>Upload one <code>.css</code> file to change
+          the colours, the look or the layout of the whole app. It stays in this browser. If a
+          stylesheet ever hides the interface, open the app with <code>?safe</code> at the end
+          of the address.{userCss&&<><br/>In use: <b>{userCss.name}</b></>}
+          {cssErr&&<><br/><span style={{color:'#ef4444'}}>{cssErr}</span></>}</small></div>
+        <div style={{display:'flex',flexDirection:'column',gap:6,alignItems:'flex-end'}}>
+          <input ref={cssInput} type="file" accept=".css,text/css" style={{display:'none'}}
+            onChange={e=>{uploadCss(e.target.files?.[0]);e.target.value='';}}/>
+          <button className="btn primary" onClick={()=>cssInput.current?.click()}>
+            {userCss?'Replace file':'Upload CSS file'}</button>
+          {userCss&&<button className="btn ghost" onClick={()=>{setUserCss(null);setUserCssState(null);}}>Remove</button>}
+          <a className="btn ghost" download="workspace-custom.css"
+            href={'data:text/css;charset=utf-8,'+encodeURIComponent(STARTER_CSS)}>Download a starter file</a>
+        </div>
       </div>
     </>
     :tab==='templates'?<>
@@ -1202,183 +1013,6 @@ function SettingsModal({theme,setTheme,accent,setAccent,font,setFont,description
             </div>
           </div>}
     </>
-    :tab==='plugins'?(()=>{
-      const plugs=plugins||[];
-      return <>
-        <div className="set-row set-row-col" style={{borderBottom:'1px solid var(--border)'}}>
-          <div className="sr-l"><b>Add a plugin</b><small>Install from any public GitHub
-            repository — link the repo itself or the plugin's folder
-            (e.g. <code>…/tree/main/plugins/my-plugin</code>) — or upload a plugin folder
-            from this computer. It's copied into this workspace's <code>plugins/</code> folder;
-            you'll still be asked to enable it before it runs.</small></div>
-          <div className="set-repo-bar">
-            <input className="fld" placeholder="github.com/user/my-plugin"
-              value={pgUrl} onChange={e=>setPgUrl(e.target.value)}
-              onKeyDown={e=>{if(e.key==='Enter')installPlugin();}}/>
-            <button className="btn primary" disabled={pgBusy} onClick={installPlugin}>
-              {pgBusy?'Installing…':'Add'}
-            </button>
-            <button className="btn ghost" disabled={pgBusy}
-              onClick={()=>plugDirInput.current?.click()}>Upload folder</button>
-            <input ref={plugDirInput} type="file" webkitdirectory="" style={{display:'none'}}
-              onChange={e=>uploadPluginFolder(e.target.files)}/>
-          </div>
-          {pgErr&&<div className="set-repo-err">{pgErr}</div>}
-          {pgOk&&<div className="set-repo-ok">{pgOk}</div>}
-          {pgWarn&&<div className="set-repo-warn">⚠ {pgWarn}</div>}
-        </div>
-        <div className="set-row set-row-col" style={{borderBottom:'1px solid var(--border)'}}>
-          <div className="set-repo-head">
-            <div className="sr-l"><b>Create one with AI</b><small>Copy this prompt into an AI
-              assistant, describe the page or file format you want at the bottom, and save
-              the files it produces as a folder — then upload it above.</small></div>
-            <button className="btn ghost sm" style={{flexShrink:0}} onClick={copyAiPrompt}>
-              {aiCopied?'Copied!':'Copy prompt'}</button>
-          </div>
-          <pre className="set-ai-prompt">{PLUGIN_AI_PROMPT}</pre>
-        </div>
-        {plugs.length===0
-          ? <div className="set-empty">
-              <span className="set-empty-ic"><Ic n="plug" style={{width:28,height:28}}/></span>
-              <b>No plugins in this workspace</b>
-              <small>Install one from GitHub above, or create your own at
-                <code> plugins/&lt;id&gt;/</code> inside the workspace folder —
-                a <code>manifest.json</code> plus a <code>page.jsx</code> that default-exports a
-                React component. Reload to pick it up.</small>
-            </div>
-          : plugs.map(p=>{
-              const grants=grantsOf(p);
-              const compat=p.compat||{ok:true,checks:[]};
-              return <div className="set-row set-row-col" key={p.id+'·'+permTick}>
-                <div className="set-repo-head">
-                  <div className="sr-l"><b>{p.manifest.icon} {p.manifest.name}</b>
-                    <small>{p.manifest.description||'Custom page plugin.'} · v{p.manifest.version}
-                      {' · '}{p.manifest.type} plugin
-                      {(p.manifest.handles||[]).length>0&&
-                        <> · handles {p.manifest.handles.map(h=>'.'+h).join(', ')}</>}</small></div>
-                  <div style={{display:'flex',alignItems:'center',gap:10,flexShrink:0}}>
-                    {/* themes have no page to consent on — this switch IS their consent;
-                        for regular plugins it enables (or disables) the current version */}
-                    {compat.ok&&(p.manifest.type==='theme'||!p.builtin)&&
-                      <label className="plug-enable"
-                        title={p.manifest.type==='theme'?'Apply this theme workspace-wide'
-                          :'Enable this plugin version now (otherwise you’re asked when one of its pages first opens)'}>
-                        <input type="checkbox" checked={!!p.enabled}
-                          onChange={e=>onTogglePlugin&&onTogglePlugin(p,e.target.checked)}/>
-                        <span>{p.manifest.type==='theme'?'Applied':'Enabled'}</span>
-                      </label>}
-                    <span className={cx('plug-badge',compat.ok?'ok':'bad')}
-                      title={compat.checks.map(c=>`${c.pass?'✓':'✕'} ${c.label}${c.detail?' — '+c.detail:''}`).join('\n')}>
-                      {compat.ok?'✓ Compatible':'✕ Incompatible'}</span>
-                    <span style={{color:'var(--text-3)',fontFamily:'var(--mono)',fontSize:11}}>
-                      {p.builtin?'built-in':`plugins/${p.id}/`}</span>
-                    {!p.builtin&&<button className="btn ghost sm"
-                      title={`Delete plugins/${p.id}/ from this workspace`}
-                      onClick={()=>onUninstallPlugin&&onUninstallPlugin(p)}>Uninstall</button>}
-                  </div>
-                </div>
-                {!compat.ok&&<div className="set-repo-err">
-                  {compat.checks.filter(c=>!c.pass).map(c=>c.label+(c.detail?' — '+c.detail:'')).join(' · ')}
-                </div>}
-                <div className="plug-perms">
-                  {(p.permInfo||[]).length===0
-                    ? <small className="plug-perm-none">No permissions requested — this plugin
-                        can only read &amp; write its own pages.</small>
-                    : p.permInfo.map(pi=><label key={pi.key} className="plug-perm-row" title={pi.desc}>
-                        <input type="checkbox" disabled={!pi.known}
-                          checked={pi.known&&grants[pi.key]!==false}
-                          onChange={()=>togglePerm(p,pi.key)}/>
-                        <span>{pi.label}{!pi.known&&' (unknown — cannot grant)'}</span>
-                      </label>)}
-                </div>
-              </div>;
-            })}
-      </>;
-    })()
-    :tab==='handlers'?(()=>{
-      // only PAGE plugins can open files — themes are CSS-only skins and
-      // future types (layouts, icons…) aren't file handlers either
-      const plugs=(plugins||[]).filter(p=>p.manifest.type==='page');
-      // defaults always listed, plus anything claimed by a plugin, present in
-      // the workspace, or already overridden in either layout's map
-      const exts=[...new Set([
-        ...DEFAULT_HANDLER_EXTS,
-        ...plugs.flatMap(p=>p.manifest.handles||[]),
-        ...(fileExts||[]),
-        ...Object.keys(fileHandlers||{}),
-        ...Object.keys(fileHandlersCode||{}),
-      ])].sort();
-      // Auto per layout: prefer a plugin scoped to that layout, then an 'all' one
-      const autoFor=(ext,lay)=>
-        plugs.find(p=>(p.manifest.handles||[]).includes(ext)&&p.manifest.layout===lay)
-        ||plugs.find(p=>(p.manifest.handles||[]).includes(ext)&&(p.manifest.layout||'all')==='all');
-      // a dropdown only offers plugins that DECLARE the extension in their
-      // manifest "handles" (and fit the layout) — a page plugin with no
-      // handles isn't a file handler (bind it per-file with "name-(id).ext")
-      const plugsFor=(ext,lay)=>plugs.filter(p=>{
-        const l=p.manifest.layout||'all';
-        return (l==='all'||l===lay)&&(p.manifest.handles||[]).includes(ext);
-      });
-      return <>
-        <p className="set-note">Which page opens each file type — <b>each layout has
-          its own default</b> (e.g. the IDE-style Coder Page for <code>.py</code>,
-          in both layouts). A file named
-          <code> name-(plugin-id).ext</code> always uses that plugin; everything else
-          follows this table. <b>Auto</b> means: the first plugin that declares the
-          type in its manifest's <code>"handles"</code> (preferring one made for that
-          layout), or the built-in text editor when none does.</p>
-        <div className="set-row set-row-col" style={{borderBottom:'1px solid var(--border)'}}>
-          <div className="sr-l"><b>Add a file type</b><small>Missing a format —
-            say <code>.ipynb</code>? Add any text-file extension, then pick which page opens
-            it below (it starts on the built-in text editor). Files of that type inside the
-            workspace appear as pages the next time it loads.</small></div>
-          <div className="set-repo-bar">
-            <input className="fld" placeholder=".ipynb" value={newExt}
-              onChange={e=>setNewExt(e.target.value)}
-              onKeyDown={e=>{if(e.key==='Enter')addCustomExt();}}/>
-            <button className="btn primary" disabled={!newExtValid} onClick={addCustomExt}>
-              Add type</button>
-          </div>
-          {newExt.trim()!==''&&!newExtValid&&
-            <div className="set-repo-err">Letters and digits only, up to 12 characters — e.g. <code>ipynb</code>.</div>}
-        </div>
-        {exts.map(ext=>{
-          const isCustom=!DEFAULT_HANDLER_EXTS.includes(ext)
-            &&!plugs.some(p=>(p.manifest.handles||[]).includes(ext))
-            &&!(fileExts||[]).includes(ext);
-          const describe=(val,lay)=>{
-            const auto=autoFor(ext,lay);
-            return val==='auto'?(auto?`Auto — ${auto.manifest.name}`:'Auto — text editor')
-              : val==='text'?'Built-in text editor'
-              : (plugs.find(p=>p.id===val)?.manifest.name||`missing plugin "${val}"`);
-          };
-          const hVal=(fileHandlers||{})[ext]||'auto';
-          const cVal=(fileHandlersCode||{})[ext]||'auto';
-          return <div className="set-row" key={ext}>
-            <div className="sr-l"><b style={{fontFamily:'var(--mono)'}}>.{ext}</b>
-              <small>Home: {describe(hVal,'home')} · Code: {describe(cVal,'code')}
-                {isCustom&&' · custom type (Auto in both removes it)'}</small></div>
-            <div className="set-lay-selects">
-              {[['home','Home',hVal],['code','Code',cVal]].map(([lay,label,val])=>{
-                const auto=autoFor(ext,lay);
-                return <label key={lay} className="set-lay-select">
-                  <span>{label}</span>
-                  <select className="set-select" value={val}
-                    onChange={e=>setFileHandler(ext,e.target.value,lay)}>
-                    <option value="auto">Auto{auto?` (${auto.manifest.name})`:' (text editor)'}</option>
-                    <option value="text">Built-in text editor</option>
-                    {plugsFor(ext,lay).map(p=><option key={p.id} value={p.id}>{p.manifest.name}</option>)}
-                    {/* keep a stale/name-bound selection visible instead of a blank select */}
-                    {val!=='auto'&&val!=='text'&&!plugsFor(ext,lay).some(p=>p.id===val)&&
-                      <option value={val}>{plugs.find(p=>p.id===val)?.manifest.name||`missing plugin "${val}"`}</option>}
-                  </select>
-                </label>;
-              })}
-            </div>
-          </div>;
-        })}
-      </>;
-    })()
     :<>{/* about */}
       <div className="set-row">
         <div className="sr-l"><b>Version</b><small>The release of Workspace you’re running.</small></div>
@@ -1433,7 +1067,7 @@ function PageMenu({node,nodes,onClose,trashNode,duplicate,setModal,downloadPage,
       {node.kind!=='database'&&node.kind!=='md'&&item('list',node.toc?'Hide table of contents':'Show table of contents',
         ()=>toggleToc(node.id))}
       <div className="menu-sep"/>
-      <div className="menu-h">This page only</div>
+      <div className="menu-h">This file only</div>
       {dlRow('md','📝','Markdown','.md',false)}
       {dlRow('txt','📄','Plain text','.txt',false)}
       {dlRow('html','🌐','HTML','.html',false)}
@@ -1465,13 +1099,8 @@ function PageMenu({node,nodes,onClose,trashNode,duplicate,setModal,downloadPage,
    ========================================================================= */
 /* Docs / About / Self-hosting are website pages most sessions never open —
    they load as a separate chunk on first visit (see sitepages.jsx). */
-const PluginHost=React.lazy(()=>import('./plugins.jsx').then(m=>({default:m.PluginHost})));
-const ThemeStyles=React.lazy(()=>import('./plugins.jsx').then(m=>({default:m.ThemeStyles})));
-const DocsPage=React.lazy(()=>import('./pages/sitepages.jsx').then(m=>({default:m.DocsPage})));
-const AboutPage=React.lazy(()=>import('./pages/sitepages.jsx').then(m=>({default:m.AboutPage})));
-const SelfHostPage=React.lazy(()=>import('./pages/sitepages.jsx').then(m=>({default:m.SelfHostPage})));
-const PluginStorePage=React.lazy(()=>import('./pages/sitepages.jsx').then(m=>({default:m.PluginStorePage})));
-/* The Code layout chunk, BootScreen and the layout/devMode state live in ./layout.jsx. */
+const OfficePage=React.lazy(()=>import('./views/officepage.jsx'));
+/* BootScreen (the shared loading screen) lives in ./layouts/layout.jsx. */
 
 function Workspace(){
   const [store,setStore]=React.useState(null);   // connected workspace, or null → home
@@ -1481,43 +1110,67 @@ function Workspace(){
   const [sidebarOpen,setSidebarOpen]=React.useState(true);
   const [modal,setModal]=React.useState(null);
   const [peek,setPeek]=React.useState(null); // {dbHostId, rowId}
-  const [showTutorial,setShowTutorial]=React.useState(false);
-  const [sitePage,setSitePage]=React.useState(null); // 'docs' | 'about' | 'selfhost'
-  const [entry,setEntry]=React.useState(null);       // null (auto) | 'start' | 'welcome'
   const [homeTheme,setHomeTheme]=React.useState(()=>readTheme().theme);
   const [homeAccent,setHomeAccent]=React.useState(()=>readTheme().accent);
   const [saveState,setSaveState]=React.useState('saved'); // 'saved' | 'saving' | 'error'
   const driveTimer=React.useRef(null);
   const savedRef=React.useRef({id:null});
-  const tutorialShown=React.useRef(false);
 
-  /* ---- workspace plugins (plugins/<id>/ folders + the built-in samples) ----
-     Lives up here with the other hooks — everything below the early returns
-     runs a variable number of times per mount. */
-  const [plugins,setPlugins]=React.useState([]);
   const [pendingRename,setPendingRename]=React.useState(null); // node id → topbar auto-rename
   /* app layout ('home' | 'code') + Developer mode — persisted state owned by
      ./layout.jsx (two useState calls inside; keep this position in hook order). */
-  const {layout,setLayout,devMode,setDevMode}=useLayoutMode();
-  // id of a just-created page whose typed NAME decides its kind
-  // (hello.py → file, notes.md → simple md, plain name → smart page)
+  // id of a just-created file whose typed NAME decides its kind
+  // (hello.py → file, notes.md → markdown, plain name → notes page)
   const creatingRef=React.useRef(null);
   React.useEffect(()=>{
     if(creatingRef.current&&creatingRef.current!==store?.currentId) creatingRef.current=null;
   },[store?.currentId]);
-  const pluginWsId=store?.active?.id||null;
+  /* ---- Read / Edit mode (one switch for every kind of page) --------------
+     Read mode is enforced HERE, not by each editor: the `update` handed to
+     editors becomes a no-op and text input is cancelled before it reaches the
+     page, so every editor is read-only without knowing about it. Selecting, copying, scrolling and links keep
+     working. Editors also get `readOnly` so they can show a better read view
+     (Markdown pages render instead of showing source). */
+  const [readMode,setReadModeState]=React.useState(()=>{
+    try{ return localStorage.getItem('ws_read')==='1'; }catch(_){ return false; }
+  });
+  const setReadMode=on=>{
+    setReadModeState(!!on);
+    try{ localStorage.setItem('ws_read',on?'1':'0'); }catch(_){}
+  };
   React.useEffect(()=>{
-    let alive=true;
-    setPlugins([]);
-    const aw=store?.active;
-    if(!aw) return;
-    import('./plugins.jsx')
-      .then(m=>m.discoverPlugins(aw))
-      .then(list=>{ if(alive) setPlugins(list); })
-      .catch(()=>{});
-    return ()=>{alive=false;};
-  },[pluginWsId]);
-
+    if(!readMode) return;
+    const inPage=e=>e.target?.closest?.('.page-scroll,.cl-editor-host');
+    const stop=e=>{ if(inPage(e)) e.preventDefault(); };
+    /* Editing keys never reach an editor: several editors change the DOM
+       themselves on Enter/Backspace/Tab before calling update, which would
+       leave the page LOOKING edited. Moving, selecting and copying still work. */
+    const NAV=/^(Arrow|Home$|End$|Page|Escape$|Shift$|Control$|Meta$|Alt$|CapsLock$|F\d)/;
+    const key=e=>{
+      if(!inPage(e)||e.altKey) return;
+      const mod=e.metaKey||e.ctrlKey;
+      if(mod?!/^(z|y|x|v|b|i|u|d|Enter|Backspace|Delete)$/i.test(e.key):NAV.test(e.key)) return;
+      e.stopPropagation(); e.preventDefault();
+      const seg=document.querySelector('.seg');
+      if(seg&&!e.repeat){ seg.classList.remove('nudge'); void seg.offsetWidth; seg.classList.add('nudge'); }
+    };
+    // the app's right-click menu holds formatting commands — keep the browser's own (Copy)
+    const ctx=e=>{ if(inPage(e)) e.stopPropagation(); };
+    // window + capture: runs before every editor's own listeners
+    const evs=[['beforeinput',stop],['paste',stop],['cut',stop],['drop',stop],['keydown',key],['contextmenu',ctx]];
+    evs.forEach(([t,f])=>window.addEventListener(t,f,true));
+    return ()=>evs.forEach(([t,f])=>window.removeEventListener(t,f,true));
+  },[readMode]);
+  /* ---- Motion: ON by default, whatever the OS "reduce motion" setting says;
+     this switch (start screen) is the way to turn it off. ---- */
+  const [motion,setMotionState]=React.useState(()=>{
+    try{ return localStorage.getItem('ws_motion')!=='0'; }catch(_){ return true; }
+  });
+  const setMotion=on=>{
+    setMotionState(!!on);
+    try{ localStorage.setItem('ws_motion',on?'1':'0'); }catch(_){}
+  };
+  React.useEffect(()=>{ document.body.classList.toggle('no-motion',!motion); },[motion]);
   /* ---- homepage dark/light toggle (persists to cookie + <body>) ---- */
   const toggleHomeTheme=()=>{
     setHomeTheme(t=>{
@@ -1648,6 +1301,10 @@ function Workspace(){
   /* ---- assemble store from freshly-loaded data + activate ---- */
   const mountStore=async(data,active,theme,accent,localList)=>{
     const info=data.info||{};   // workspace-level appearance (info.md)
+    active={...active,raw:!!data.raw};   // a plain folder opened as-is (no Space/ layout)
+    // a plain folder has no info.md to hold its look — font choices live in this browser
+    let look={};
+    if(data.raw){ try{ look=JSON.parse(localStorage.getItem('ws_look')||'{}')||{}; }catch(_){} }
     let nodes={...(data.nodes||{})};
     let uploads=[...(data.uploads||[])];
     let favorites=[...(data.favorites||[])];
@@ -1669,18 +1326,17 @@ function Workspace(){
     }
     setStore({
       nodes,favorites,
-      currentId:data.currentId||Object.keys(data.nodes||{})[0]||DASH_ID,
+      currentId:data.currentId||(data.raw?null:Object.keys(data.nodes||{})[0])||DASH_ID,
       uploads,
       theme:info.theme||theme, accent:info.accent||accent,
-      font:info.font||'default', description:info.description||'',
-      fontSize:info.fontSize||'default', customFonts:info.customFonts||[],
+      font:info.font||look.font||'default', description:info.description||'',
+      fontSize:info.fontSize||look.fontSize||'default', customFonts:info.customFonts||look.customFonts||[],
       pageBg:info.pageBg||null, pageBgUrl:info.pageBgUrl||null,
       templateRepo:info.templateRepo||'',
       fileHandlers:info.fileHandlers||{},   // ext → plugin id | 'text' (Home layout)
       fileHandlersCode:info.fileHandlersCode||{},   // same map, Code layout
       active, localList:withoutAttached(localList),
       projects,
-      tutorialCompleted:getCookie('ws_tutorial')==='1',
     });
     // Demo workspaces are memory-only — never remember them across reloads.
     if(active.type!=='demo') writeActivePointer(active.type==='gdrive'
@@ -1695,7 +1351,7 @@ function Workspace(){
       const {theme,accent}=readTheme();
       const localIndex=isLocalFSSupported()?await loadLocalWorkspaceIndex():[];
       // attached project folders are real handles too — hide them from the lists
-      const localList=withoutAttached(localIndex.map(l=>({id:l.id,name:l.name||l.dirName,type:'local',accessible:l.accessible})));
+      const localList=withoutAttached(localIndex.map(l=>({id:l.id,name:l.name||l.dirName,type:'local',accessible:l.accessible,file:l.handle?.kind==='file',at:l.createdAt})));
       const ptr=readActivePointer();
       const driveConnected=!!getDriveToken();
       const goHome=extra=>{
@@ -1745,6 +1401,8 @@ function Workspace(){
     // Demo workspaces live only in memory — nothing is ever written.
     if(active?.type==='demo'){ savedRef.current.id=active.id; setSaveState('demo'); return; }
     // Freshly opened / switched workspace → nothing to save yet; don't rewrite it.
+    if(active?.raw){ try{ localStorage.setItem('ws_look',JSON.stringify(
+      {font:store.font,fontSize:store.fontSize,customFonts:store.customFonts})); }catch(_){} }
     if(savedRef.current.id!==active.id){ savedRef.current.id=active.id; setSaveState('saved'); return; }
 
     setSaveState('saving');
@@ -1760,10 +1418,20 @@ function Workspace(){
     },delay);
   },[store]);
 
-  /* ---- kick off the tutorial once, on first connect ---- */
+  /* ---- a plain folder is only LISTED when it opens — read a file's content
+     the first time it becomes the open file. A failed read leaves it lazy
+     (with the reason), so it can never be saved back empty. ---- */
+  const curNode=store?.nodes?.[store?.currentId];
   React.useEffect(()=>{
-    if(store&&!store.tutorialCompleted&&!tutorialShown.current){ tutorialShown.current=true; setShowTutorial(true); }
-  },[store]);
+    const n=curNode;
+    if(!n?.lazy||n.loadError) return;
+    let alive=true;
+    const merge=p=>setStore(s=>s&&s.nodes[n.id]?{...s,nodes:{...s.nodes,[n.id]:{...s.nodes[n.id],...p}}}:s);
+    loadRawNode(n.projectId||store.active.id,n).then(
+      p=>{ if(alive) merge(p); },
+      e=>{ if(alive) merge({loadError:String(e?.message||e)}); });
+    return ()=>{ alive=false; };
+  },[curNode?.id,curNode?.lazy]);
 
   /* ---- make sure this workspace's imported Google Fonts are loaded ---- */
   React.useEffect(()=>{
@@ -1784,7 +1452,7 @@ function Workspace(){
         setStore(s=>{
           if(!s) return s;
           const sort=topSortFor(s.nodes);   // lands in the main folder
-          const nn={id,kind:'page',title:'',icon:'',cover:'',parentId:null,sort,blocks:[{id:nid(),type:'text',html:''}]};
+          const nn={id,kind:'page',title:'',icon:'',cover:'',parentId:null,sort,unnamed:true,blocks:[{id:nid(),type:'text',html:''}]};
           return {...s,nodes:{...s.nodes,[id]:nn},currentId:id};
         });
         // name-first: the topbar asks for the file name, which decides the kind
@@ -1801,27 +1469,15 @@ function Workspace(){
   const finishConnect=async(data,active)=>{
     const {theme,accent}=readTheme();
     const localIndex=isLocalFSSupported()?await loadLocalWorkspaceIndex():[];
-    const localList=localIndex.map(l=>({id:l.id,name:l.name||l.dirName,type:'local',accessible:l.accessible}));
+    const localList=localIndex.map(l=>({id:l.id,name:l.name||l.dirName,type:'local',accessible:l.accessible,file:l.handle?.kind==='file',at:l.createdAt}));
     await mountStore(data,active,theme,accent,localList);
     setModal(null); setBooting(false);
     setHome(h=>({...h,pointer:null,busy:false,error:''}));
     setExpanded({});
   };
 
-  /* One-click demo — the seed workspace mounted purely in memory. Nothing is
-     asked for and nothing is written; "Keep this workspace" (the in-app
-     Connect modal) turns it into a real Local/Drive workspace, content included. */
-  const openDemo=async()=>{
-    const seed=buildSeed();
-    const info={};
-    await finishConnect(
-      {nodes:seed.nodes,favorites:seed.favorites,currentId:seed.currentId,uploads:[],info},
-      {id:'demo',name:'Demo workspace',type:'demo'});
-  };
-
   /* Wizard extras (ConnectPanel's create flow): append the chosen starter
-     pages to a fresh seed, and pre-enable the chosen plugins (consent by
-     content hash — the exact mechanism Settings → Plugins uses). */
+     pages to a fresh seed. */
   const seedWithPages=(seed,opts)=>{
     const pages=opts?.pages||[];
     if(!pages.length) return seed;
@@ -1835,26 +1491,6 @@ function Workspace(){
     });
     return {...seed,nodes,currentId:seed.currentId||first};
   };
-  /* Install the wizard's GitHub plugins into the new workspace's plugins/
-     folder, then pre-enable everything chosen (hash consent). Demo keeps
-     installs in memory only — nothing has a disk yet. */
-  const applyChosenPlugins=async(opts,active)=>{
-    const ids=opts?.plugins||[], install=opts?.install||[];
-    if(!ids.length&&!install.length) return;
-    try{
-      const m=await import('./plugins.jsx');
-      for(const raw of install){
-        try{
-          if(active?.type==='local') await writeLocalPlugin(active.id,raw.id,raw.files);
-          else if(active?.type==='gdrive') await writeDrivePlugin(active.folderId,raw.id,raw.files);
-        }catch(e){ console.warn('[wizard] plugin install failed:',raw.id,e?.message); }
-      }
-      const entries=[...await Promise.all(install.map(r=>m.buildPluginEntry(r))),
-        ...await m.discoverPlugins(null)];
-      entries.filter(p=>ids.includes(p.id)).forEach(p=>m.setPluginEnabled(p,true));
-    }catch(_){}
-  };
-
   const connectLocalNew=async(name,description,opts)=>{
     if(!name||!name.trim()) return;
     const id=nid();
@@ -1878,7 +1514,6 @@ function Workspace(){
       const info={...readTheme(),font:'default',pageBg:null,description:(description||'').trim()};
       data={nodes:seed.nodes,favorites:seed.favorites,currentId:seed.currentId,uploads:[],info};
       await writeWorkspaceTreeNow(id,{nodes:data.nodes,favorites:data.favorites,uploads:[],info});
-      await applyChosenPlugins(opts,{id,type:'local'});
       await finishConnect(data,{id,name:rec.name,type:'local'});
     }catch(e){ if(e?.name!=='AbortError') alert('Could not create the workspace: '+(e?.message||e)); }
   };
@@ -1886,15 +1521,26 @@ function Workspace(){
   const connectLocalExisting=async()=>{
     const id=nid();
     try{
+      // ANY folder opens: a workspace folder as a workspace, anything else
+      // as-is (its own files are the pages) — localfs remembers which
       const rec=await openExistingDirectory(id);
-      if(!rec.foundFile){
-        alert('That folder is not a workspace.\n\nPick a folder that contains a “Space” sub-folder (or its parent).');
-        try{ await removeLocalWorkspaceRecord(id); }catch(_){}
-        return;
-      }
       const data=rec.data||await readWorkspaceTree(id);
       await finishConnect(data,{id,name:rec.name,type:'local'});
     }catch(e){ if(e?.name!=='AbortError') alert('Could not open the folder: '+(e?.message||e)); }
+  };
+
+  /* Open ONE file with no folder around it — it mounts as a workspace holding
+     just that file, and lands straight on it. */
+  const openLocalFile=async()=>{
+    const id=nid();
+    try{
+      const rec=await openSingleFile(id);
+      await finishConnect(rec.data,{id:rec.id,name:rec.name,type:'local'});
+    }catch(e){
+      if(e?.name==='AbortError') return;   // picker cancelled — nothing was stored
+      try{ await removeLocalWorkspaceRecord(id); }catch(_){}
+      alert('Could not open the file: '+(e?.message||e));
+    }
   };
 
   /* =================== Projects (attach / remove / import) =================== */
@@ -1906,7 +1552,7 @@ function Workspace(){
      in localStorage so it reloads next time. */
   const attachProjectFolder=async()=>{
     if(!store||store.active?.type!=='local'){
-      alert('Projects can be added to local-folder workspaces only for now.'); return;
+      alert('Extra folders can be added only when a folder on this computer is open.'); return;
     }
     const wsId=store.active.id;
     const pid=nid();
@@ -1918,8 +1564,10 @@ function Workspace(){
          pages, VS Code style. openExistingDirectory already registered the
          handle, so the raw reader can walk it. */
       const raw=!rec.foundFile;
-      const data=raw?await readRawProjectTree(pid)
-        :(rec.data||await readWorkspaceTree(pid)||{nodes:{},uploads:[],favorites:[]});
+      // rec.data is the tree openExistingDirectory already read — reading a raw
+      // folder twice would mint a second set of node ids
+      const data=rec.data||(raw?await readRawProjectTree(pid):await readWorkspaceTree(pid))
+        ||{nodes:{},uploads:[],favorites:[]};
       setStore(s=>{
         const nodes={...s.nodes};
         const uploads=[...(s.uploads||[])];
@@ -1932,7 +1580,7 @@ function Workspace(){
       setModal(null);
     }catch(e){
       try{ await removeLocalWorkspaceRecord(pid); }catch(_){}
-      if(e?.name!=='AbortError') alert('Could not add the project: '+(e?.message||e));
+      if(e?.name!=='AbortError') alert('Could not add the folder: '+(e?.message||e));
     }
   };
 
@@ -1941,7 +1589,7 @@ function Workspace(){
      were, it just stops appearing in this workspace. */
   const removeProject=async pid=>{
     if(!store||!pid) return;
-    if(!confirm('Remove this project from the workspace?\n\nThe folder and its files are NOT deleted — it just stops showing here.')) return;
+    if(!confirm('Remove this folder from the sidebar?\n\nThe folder and its files are NOT deleted — it just stops showing here.')) return;
     const wsId=store.active.id;
     setStore(s=>{
       const removed=new Set(Object.values(s.nodes).filter(n=>(n.projectId||null)===pid).map(n=>n.id));
@@ -1963,20 +1611,20 @@ function Workspace(){
      disk. (v1 imports pages only; attached images stay in the source folder.) */
   const importFolderIntoProject=async targetPid=>{
     if(!store||store.active?.type!=='local'){
-      alert('Importing folders works in local-folder workspaces only for now.'); return;
+      alert('Copying in a folder works only when a folder on this computer is open.'); return;
     }
     const tmp=nid();
     try{
       const rec=await openExistingDirectory(tmp);
       // A workspace folder imports its pages; ANY other folder imports its
       // real text files as pages (same reader the raw projects use).
-      const data=rec.foundFile?rec.data:await readRawProjectTree(tmp).catch(()=>null);
+      const data=rec.foundFile?rec.data:await readRawProjectTree(tmp,{eager:true}).catch(()=>null);
       // LIVE pages only — the source folder's trash/ and archive/ must not
       // leak into this workspace's Trash and Archive
       const src={};
-      Object.values(data?.nodes||{}).forEach(n=>{ if(!n.trashed&&!n.archived) src[n.id]=n; });
+      Object.values(data?.nodes||{}).forEach(n=>{ if(!n.trashed&&!n.archived&&!n.binary&&!n.lazy) src[n.id]=n; });
       if(!Object.keys(src).length){
-        alert('That folder has nothing this app can import — no pages and no readable text files.');
+        alert('That folder has nothing to copy in — no readable text files.');
         try{ await removeLocalWorkspaceRecord(tmp); }catch(_){}
         return;
       }
@@ -1994,7 +1642,7 @@ function Workspace(){
       try{ await removeLocalWorkspaceRecord(tmp); }catch(_){}   // we only needed to read it
       setModal(null);
       const n=Object.keys(imported).length;
-      alert(`Imported ${n} page${n===1?'':'s'}. The original folder was left untouched.`);
+      alert(`Copied in ${n} file${n===1?'':'s'}. The original folder was left untouched.`);
     }catch(e){
       try{ await removeLocalWorkspaceRecord(tmp); }catch(_){}
       if(e?.name!=='AbortError') alert('Could not import the folder: '+(e?.message||e));
@@ -2012,7 +1660,6 @@ function Workspace(){
         : {nodes:{},favorites:[],currentId:null},opts);
       const info={...readTheme(),font:'default',pageBg:null,description:(description||'').trim()};
       await writeGdriveWorkspaceTree(folderId,{nodes:seed.nodes,favorites:seed.favorites,uploads:[],info});
-      await applyChosenPlugins(opts,{type:'gdrive',folderId});
       await finishConnect({nodes:seed.nodes,favorites:seed.favorites,currentId:seed.currentId,uploads:[],info},
         {id:folderId,name,type:'gdrive',folderId});
     }catch(e){ setHome(h=>({...h,busy:false,error:e.message||'Could not create the Drive workspace.'})); }
@@ -2088,7 +1735,7 @@ function Workspace(){
   const removeKnownWorkspace=async entry=>{
     if(!entry) return;
     const where=entry.type==='gdrive'?'in Google Drive':'on your computer';
-    if(!confirm(`Unlink “${entry.name}”?\n\nThis just removes it from this list — the folder and its Markdown files ${where} are NOT deleted. You can add it back anytime with “Open existing…”.`)) return;
+    if(!confirm(`Remove “${entry.name}” from Recent?\n\nNothing ${where} is deleted — you can open it again any time.`)) return;
     if(entry.type==='local'){
       await removeLocalWorkspaceRecord(entry.id).catch(()=>{});
       // forget its attached project folders too (handles + the attachment list),
@@ -2106,7 +1753,7 @@ function Workspace(){
     if(store) await flushCurrent();
     clearActivePointer();
     const localIndex=isLocalFSSupported()?await loadLocalWorkspaceIndex():[];
-    const localList=localIndex.map(l=>({id:l.id,name:l.name||l.dirName,type:'local',accessible:l.accessible}));
+    const localList=localIndex.map(l=>({id:l.id,name:l.name||l.dirName,type:'local',accessible:l.accessible,file:l.handle?.kind==='file',at:l.createdAt}));
     setStore(null);
     setHome({pointer:readActivePointer(),list:homeList(localList,readActivePointer()),busy:false,error:''});
     setModal(null); setExpanded({});
@@ -2140,7 +1787,7 @@ function Workspace(){
         await mountStore(data,{id:target.folderId,name:target.name,type:'gdrive',folderId:target.folderId},store.theme,store.accent,store.localList);
       }
       setExpanded({});
-    }catch(e){ alert('Could not switch workspace: '+(e?.message||e)); }
+    }catch(e){ alert('Could not switch: '+(e?.message||e)); }
   };
 
   const deleteWorkspace=async wsId=>{
@@ -2171,50 +1818,15 @@ function Workspace(){
 
   if(booting) return <BootScreen/>;
 
-  if(sitePage==='docs')
-    return <React.Suspense fallback={<BootScreen/>}>
-      <DocsPage onBack={()=>setSitePage(null)} theme={homeTheme} onToggleTheme={toggleHomeTheme}/>
-    </React.Suspense>;
-  if(sitePage==='about')
-    return <React.Suspense fallback={<BootScreen/>}>
-      <AboutPage onBack={()=>setSitePage(null)} theme={homeTheme} onToggleTheme={toggleHomeTheme}
-        onDocs={()=>setSitePage('docs')} onSelfHost={()=>setSitePage('selfhost')}/>
-    </React.Suspense>;
-  if(sitePage==='selfhost')
-    return <React.Suspense fallback={<BootScreen/>}>
-      <SelfHostPage onBack={()=>setSitePage(null)} theme={homeTheme} onToggleTheme={toggleHomeTheme}/>
-    </React.Suspense>;
-  if(sitePage==='plugins')
-    return <React.Suspense fallback={<BootScreen/>}>
-      <PluginStorePage onBack={()=>setSitePage(null)} theme={homeTheme} onToggleTheme={toggleHomeTheme}/>
-    </React.Suspense>;
-
-  /* First visit (no workspace data in this browser) → the Welcome landing.
-     Any browser memory — known workspaces, an active pointer, a live Drive
-     session — or a "Get Started" click leads to the start page below. The
-     start page's "Welcome" nav link shows the landing again on demand. */
-  const hasMemory=(home.list||[]).length>0||!!home.pointer||!!home.driveConnected;
-  const showWelcome=entry==='welcome'||(entry!=='start'&&!hasMemory);
-  if(!store&&showWelcome)
-    return <WelcomePage onGetStarted={()=>setEntry('start')} onDemo={openDemo}
-      onOpenFolder={connectLocalExisting}
-      onDocs={()=>setSitePage('docs')} onAbout={()=>setSitePage('about')}
-      onSelfHost={()=>setSitePage('selfhost')} onPlugins={()=>setSitePage('plugins')}
-      theme={homeTheme} onToggleTheme={toggleHomeTheme}
-      accent={homeAccent} onAccent={changeHomeAccent}/>;
-
+  /* Nothing open → the start screen: Open folder · Open file · Recent. */
   if(!store) return <>
-    <HomeScreen pointer={home.pointer} list={home.list} busy={home.busy} error={home.error}
-      driveConnected={home.driveConnected} onConnectDrive={connectDriveList}
-      onDocs={()=>setSitePage('docs')} onPlugins={()=>setSitePage('plugins')}
-      onWelcome={()=>setEntry('welcome')}
+    <OpenPage list={home.list} busy={home.busy} error={home.error}
+      canLocal={isLocalFSSupported()}
+      onOpenFolder={connectLocalExisting} onOpenFile={openLocalFile}
+      onOpen={openKnownWorkspace} onRemove={removeKnownWorkspace}
+      onDrive={()=>connectDriveExisting(null)}
       theme={homeTheme} onToggleTheme={toggleHomeTheme}
-      accent={homeAccent} onAccent={changeHomeAccent}
-      devMode={devMode}
-      onDevMode={on=>{setDevMode(on);if(on)setLayout('code');}}
-      onOpen={openKnownWorkspace} onRemove={removeKnownWorkspace} onReconnect={reconnectActive}
-      onLocalNew={connectLocalNew} onLocalExisting={connectLocalExisting}
-      onDriveNew={connectDriveNew} onDriveExisting={()=>connectDriveExisting(null)}/>
+      motion={motion} onToggleMotion={()=>setMotion(!motion)}/>
     {modal&&modal.type==='browse-cloud'&&
       <CloudWorkspacesModal
         connectedWorkspaces={home.list}
@@ -2244,7 +1856,9 @@ function Workspace(){
   const node=currentId===DASH_ID?null:nodes[currentId]||nodes[Object.keys(nodes)[0]]||null;
   const workspaces=buildWsList(store.localList,store.active);
   const activeWorkspaceId=store.active.id;
-  const activeWorkspace=workspaces.find(w=>w.id===activeWorkspaceId)||store.active;
+  const activeWorkspace={...(workspaces.find(w=>w.id===activeWorkspaceId)||store.active),raw:store.active.raw};
+  // the sidebar reads the active entry from this list — it needs to know a plain folder
+  workspaces.forEach(w=>{ if(w.id===activeWorkspaceId) w.raw=store.active.raw; });
   const scopedUploads=store.uploads||[];
 
   /* ---- helpers ---- */
@@ -2259,12 +1873,7 @@ function Workspace(){
   };
   const toggleExp=(id,force)=>setExpanded(e=>({...e,[id]:force!==undefined?force:!e[id]}));
   // plain object (not a hook — this code sits below conditional returns)
-  const pluginApi={
-    listPages:()=>Object.values(nodes)
-      .filter(n=>n&&!n.trashed&&!n.archived&&n.kind!=='folder')
-      .map(n=>({id:n.id,title:n.title,kind:n.kind})),
-    openPage,
-    theme:store.theme,
+  const fileApi={
     /* Bytes of the document attached to page `n` — backs the gated
        api.readFile() (permission 'files:read'). Attachments live in the
        Upload/ of the folder that OWNS the page: an attached project's pages
@@ -2272,6 +1881,8 @@ function Workspace(){
        storage backends load uploads as blob URLs, so one fetch is enough; a
        local folder can also re-read the file straight off disk. */
     readAttachment:async n=>{
+      // a binary file in a plain folder IS the document — read it in place
+      if(n?.binary) return (await readRawFile(n.projectId||store.active.id,n.id)).arrayBuffer();
       let info={};
       try{ info=JSON.parse(n?.data||'{}')||{}; }catch(_){}
       const pid=n?.projectId||null;   // which folder owns this page
@@ -2291,6 +1902,8 @@ function Workspace(){
        re-made (and the stale one revoked) so the next read sees the new
        content instead of leaking the old bytes. */
     writeAttachment:async(n,bytes)=>{
+      if(readMode) throw new Error('Read mode is on — switch to Edit to save changes.');
+      if(n?.binary){ await writeRawFile(n.projectId||store.active.id,n.id,new Blob([bytes])); return true; }
       let info={};
       try{ info=JSON.parse(n?.data||'{}')||{}; }catch(_){}
       if(!info.localName&&store.active?.type!=='demo')
@@ -2318,59 +1931,6 @@ function Workspace(){
       return true;
     },
   };
-  /* Install a plugin from raw {id, files}: write it into the workspace's
-     plugins/ (local/Drive; demo stays in-memory), then add it to the live
-     plugin list. The consent gate still applies when a page first opens. */
-  const installPluginRaw=async raw=>{
-    const mod=await import('./plugins.jsx');
-    const aw=store.active;
-    if(aw?.type==='local') await writeLocalPlugin(aw.id,raw.id,raw.files);
-    else if(aw?.type==='gdrive') await writeDrivePlugin(aw.folderId||aw.id,raw.id,raw.files);
-    const entry=await mod.buildPluginEntry(raw);
-    // prepend: workspace plugins stay ahead of the built-ins, so an installed
-    // handler wins resolveHandler's first-match for a shared extension
-    setPlugins(prev=>[entry,...prev.filter(p=>p.id!==entry.id)]);
-    return entry;
-  };
-  /* Settings → Plugins "Applied/Approved" switch: store hash-consent, then
-     refresh the entry's enabled snapshot so ThemeStyles & the UI re-render. */
-  const togglePlugin=async(p,on)=>{
-    const m=await import('./plugins.jsx');
-    m.setPluginEnabled(p,on);
-    setPlugins(list=>list.map(x=>x.id===p.id?{...x,enabled:on}:x));
-  };
-  /* Uninstall a workspace plugin: delete plugins/<id>/ from storage, forget
-     its consent + permission grants, re-discover (which also restores a
-     built-in the plugin was overriding). Built-ins can't be uninstalled.
-     Returns true on success so callers can close detail views. */
-  const uninstallPlugin=async p=>{
-    if(p.builtin) return false;
-    if(!confirm(`Uninstall “${p.manifest.name}”?\n\nThis deletes plugins/${p.id}/ from this workspace. Pages made with it stay on disk and show “plugin missing” until it's reinstalled.`)) return false;
-    const aw=store.active;
-    try{
-      if(aw?.type==='local') await deleteLocalPlugin(aw.id,p.id);
-      else if(aw?.type==='gdrive') await deleteDrivePlugin(aw.folderId||aw.id,p.id);
-      // demo installs live only in memory — nothing on disk to delete
-    }catch(e){
-      if(e?.name!=='NotFoundError'){ alert('Could not delete the plugin folder: '+(e?.message||e)); return false; }
-    }
-    const m=await import('./plugins.jsx');
-    m.clearPluginState(p.id);
-    m.discoverPlugins(aw).then(setPlugins).catch(()=>{
-      setPlugins(list=>list.filter(x=>x.id!==p.id));
-    });
-    return true;
-  };
-  const addPluginFromGithub=async url=>{
-    const mod=await import('./plugins.jsx');
-    return installPluginRaw(await mod.fetchGithubPlugin(url));
-  };
-  /* Which plugin opens a 'file' page — thin closure over the pure resolver in
-     ./services/filehandler.js, fed the live plugin list + Settings overrides. */
-  const resolveHandler=(n,lay=(devMode?layout:'home'))=>
-    resolveFileHandler(n,lay,{plugins,
-      fileHandlers:store.fileHandlers,fileHandlersCode:store.fileHandlersCode});
-
   const addNode=(parentId,extra={})=>{
     const id=nid();
     // Which project the new node lands in: an explicit projectId (a top-level
@@ -2387,18 +1947,8 @@ function Workspace(){
     setNodes(n=>({...n,[id]:nn}));
     return id;
   };
-  // kind: 'page' (smart, block-based — default), 'md' (simple raw markdown),
-  // or 'plugin:<id>' (custom page rendered by a workspace plugin)
-  const kindExtra=kind=>{
-    if(kind==='md') return {kind:'md',md:'',blocks:undefined};
-    if(typeof kind==='string'&&kind.startsWith('plugin:')){
-      const pid=kind.slice(7);
-      const man=plugins.find(p=>p.id===pid)?.manifest;
-      return {kind:'plugin',plugin:pid,data:'',blocks:undefined,
-        icon:man?.icon||'🧩',title:man?.name||''};
-    }
-    return {};
-  };
+  // kind: 'page' (block-based notes — default) or 'md' (plain markdown)
+  const kindExtra=kind=>kind==='md'?{kind:'md',md:'',blocks:undefined}:{};
   const addTop=(kind,projectId)=>{const id=addNode(null,{...kindExtra(kind),...(projectId?{projectId}:{})});openPage(id);};
   const addChild=(parentId,kind)=>{const id=addNode(parentId,kindExtra(kind));setExpanded(e=>({...e,[parentId]:true}));openPage(id);};
   const createChild=(parentId,kind)=>addNode(parentId,kindExtra(kind)); // for subpage blocks (no nav)
@@ -2417,29 +1967,33 @@ function Workspace(){
      auto-registered as custom types so the file survives the next disk load.
      For a JUST-CREATED page (creatingRef) the typed name also decides the
      KIND: "hello.py" → file page, "notes.md" → simple md page,
-     "Board-(kanban).md" → plugin page, a plain name → smart page. */
+     a plain name → block-based notes page. */
   const commitRename=(n,raw)=>{
     const creating=creatingRef.current===n.id;
     creatingRef.current=null;
     let name=(raw||'').trim().replace(/[\/\\:*?"<>|]/g,' ').trim();
     if(!name) return;
+    if(n.unnamed) updateNode(n.id,{unnamed:false});
+    {
+      // what a sibling is called on disk: files as shown, pages with .md
+      const disk=x=>(x.kind==='file'||x.kind==='folder'?(x.title||''):(x.title||'')+'.md').toLowerCase();
+      const used=new Set(Object.values(nodes).filter(x=>x.id!==n.id&&!x.trashed
+        &&(x.parentId||null)===(n.parentId||null)&&(x.projectId||null)===(n.projectId||null)).map(disk));
+      const willBeFile=creating&&n.kind==='page'?/\.[^.]+$/.test(name)&&!/\.md$/i.test(name):n.kind==='file';
+      const asDisk=t=>(willBeFile||/\.md$/i.test(t)?t:t+'.md').toLowerCase();
+      const m=name.match(/^(.*?)(\.[^.]+)?$/);
+      for(let i=2;used.has(asDisk(name));i++) name=`${m[1]} (${i})${m[2]||''}`;
+    }
     if(creating&&n.kind==='page'){
       const m=name.match(/^(.*?)\.([^.]+)$/);
       if(m&&m[2].toLowerCase()==='md'){
-        const bind=splitNameBinding(m[1]);   // plugin binding in the name
-        if(bind) updateNode(n.id,{kind:'plugin',plugin:bind.plugin,data:'',blocks:undefined,
-          title:bind.title.trim()||'Untitled',icon:plugins.find(p=>p.id===bind.plugin)?.manifest.icon||''});
-        else updateNode(n.id,{kind:'md',md:'',blocks:undefined,title:m[1]||'Untitled'});
+        updateNode(n.id,{kind:'md',md:'',blocks:undefined,title:m[1]||'Untitled'});
         return;
       }
       if(m){
-        // "base-(plugin).ext" binds the handler in the FILE NAME — store it
-        // split (title "base.ext" + plugin), exactly like the disk reader
         const ext=m[2].toLowerCase();
-        const bind=splitNameBinding(m[1]);
         registerExt(name,ext);
-        updateNode(n.id,{kind:'file',title:bind?bind.title.trim()+'.'+m[2]:name,
-          ext,plugin:bind?bind.plugin:'',data:'',blocks:undefined});
+        updateNode(n.id,{kind:'file',title:name,ext,plugin:'',data:'',blocks:undefined});
         return;
       }
       updateNode(n.id,{title:name});
@@ -2447,21 +2001,19 @@ function Workspace(){
     }
     if(n.kind!=='file'){ updateNode(n.id,{title:name}); return; }
     if(!/\.[^.]+$/.test(name)) name+='.'+(n.ext||'txt');
-    // the rename input shows the full disk name incl. any "-(plugin)" binding —
-    // re-split it, so editing the binding rebinds (and removing it unbinds)
-    const fm=name.match(/^(.*?)\.([^.]+)$/);
-    const ext=fm[2].toLowerCase();
-    const bind=splitNameBinding(fm[1]);
+    const ext=name.match(/\.([^.]+)$/)[1].toLowerCase();
     registerExt(name,ext);
-    updateNode(n.id,{title:bind?bind.title.trim()+'.'+fm[2]:name,ext,plugin:bind?bind.plugin:''});
+    updateNode(n.id,{title:name,ext});
   };
   /* "New page" — the page is created empty, and the topbar immediately asks
      for its NAME (full file name, extension included), which decides the kind. */
   const addNamedPage=(parentId,projectId)=>{
-    const id=addNode(parentId||null,{...(projectId?{projectId}:{})});
+    // `unnamed`: nothing is written to a plain folder until it has a name or content
+    const id=addNode(parentId||null,{unnamed:true,...(projectId?{projectId}:{})});
     if(parentId) setExpanded(e=>({...e,[parentId]:true}));
     creatingRef.current=id;
     setPendingRename(id);
+    setReadMode(false);
     openPage(id);
   };
   /* Non-interactive variant (code-layout terminal / explorer +): the name is
@@ -2532,7 +2084,9 @@ function Workspace(){
 
   const duplicate=id=>{
     const src=nodes[id];if(!src) return;
-    const copy={...clone(src),id:nid(),title:(src.title||'Untitled')+' (copy)',
+    const t=src.title||'Untitled';
+    const copy={...clone(src),id:nid(),
+      title:src.kind==='file'&&/\.[^.]+$/.test(t)?t.replace(/(\.[^.]+)$/,' (copy)$1'):t+' (copy)',
       blocks:(src.blocks||[]).map(b=>({...clone(b),id:nid()})),
       db:src.db?clone(src.db):undefined,
       sort:Object.values(nodes).filter(n=>n.parentId===src.parentId).length};
@@ -2680,6 +2234,13 @@ function Workspace(){
       const safe=Date.now()+'_'+(file.name||'file').replace(/[^a-zA-Z0-9._-]/g,'_');
       localName=await writeDriveUpload(active.folderId,safe,file).catch(()=>null);
     }
+    if(!localName&&active.type!=='demo'){   // not stored → it would vanish on reload; say so instead
+      URL.revokeObjectURL(url);
+      alert(active.type==='local'
+        ?'Could not save “'+file.name+'”. Images and attachments are kept in an Upload folder, so open the folder this file is in (Open folder) and add it there.'
+        :'Could not save “'+file.name+'”.');
+      return null;
+    }
     const rec={...base,localName,wsId:active.id,dataUrl:url};
     setStore(s=>({...s,uploads:[...(s.uploads||[]),rec]}));
     return {...base,url,localName};
@@ -2733,40 +2294,58 @@ function Workspace(){
   const peekData=getPeekData();
   const editorOpenRow=(db,rowId)=>openRow(currentId,rowId);
   const lookupNode=id=>nodes[id];
-  const renameNode=(id,title)=>updateNode(id,{...(title!==undefined?{title}:{})});
+  // the sidebar's Rename goes through the same kind-aware path as the top bar's
+  const renameNode=(id,title)=>{ if(title!==undefined&&nodes[id]) commitRename(nodes[id],title); };
 
   /* One editor router for BOTH layouts (home + code). */
+  const editUpdate=readMode?()=>{}:updateNode;   // read mode: editors cannot change the store
+  /* the built-in viewers keep the wrapper their styles were written against */
+  const hosted=(id,el)=><div className="scroll page-scroll" key={el.key}>
+    <div className="page-wrap plugin-wrap" data-plugin={id}>{el}</div></div>;
+  const officeView=(n,info)=>hosted('office-viewer',
+    <React.Suspense key={n.id} fallback={null}>
+      <OfficePage data={info} readOnly={readMode} node={{id:n.id,title:n.title,ext:n.ext||''}}
+        api={{readFile:()=>fileApi.readAttachment(n),writeFile:b=>fileApi.writeAttachment(n,b)}}/>
+    </React.Suspense>);
+  /* ONE router from file kind to viewer/editor */
   const renderPageEditor=n=>
-    n.kind==='md'
-      ? <MarkdownEditor key={n.id} node={n} update={updateNode}/>
-      : n.kind==='plugin'||n.kind==='file'
-      ? <React.Suspense fallback={<div className="scroll page-scroll"/>}>
-          <PluginHost key={n.id} node={n}
-            plugin={n.kind==='plugin'
-              ? plugins.find(p=>p.id===n.plugin)
-              : resolveHandler(n)}
-            update={updateNode} api={pluginApi} layout={layout} devMode={devMode}/>
-        </React.Suspense>
-      : <Editor key={n.id} node={n} update={updateNode}
+    n.lazy
+      ? <div className="scroll page-scroll" key={n.id} style={{display:'flex'}}>
+          <p style={{margin:'auto',color:'var(--text-3)',textAlign:'center',maxWidth:420}}>
+            {n.loadError?<>Could not open <b>{n.title}</b>.<br/>{n.loadError}</>:<>Opening {n.title}…</>}</p></div>
+    /* binary file in a plain folder: Office documents open straight from (and
+       save back to) the real file; everything else gets the browser's own
+       read-only viewer */
+    : n.binary
+      ? (OFFICE_ICONS[n.ext]
+        ? officeView(n,{localName:n.title,name:n.title,ext:n.ext,size:n.size})
+        : <FileView key={n.id} node={n} getFile={()=>readRawFile(n.projectId||store.active.id,n.id)}/>)
+    : n.kind==='md'
+      ? <MarkdownEditor key={n.id} node={n} update={editUpdate} readOnly={readMode}/>
+    : n.kind==='plugin'
+      /* 'plugin' survives only as the on-disk kind of imported Office
+         documents; pages made by the removed plugin system say so */
+      ? (n.plugin==='office-viewer'
+        ? officeView(n,(()=>{ try{ return JSON.parse(n.data||'{}')||{}; }catch(_){ return {}; } })())
+        : <div className="scroll page-scroll" key={n.id}><div className="page-wrap">
+            <div className="plugin-error" style={{marginTop:40}}>
+              <b>This file was made with a plugin</b>
+              <pre>Plugins are no longer part of Workspace, so it can’t be shown. Its data is untouched in the file.</pre>
+            </div></div></div>)
+    : n.kind==='file'
+      /* a web page: Preview shows it rendered, Write shows its source */
+      ? readMode&&isHtml(n.ext) ? <HtmlPreview key={n.id} html={n.data||''} title={n.title}/>
+      : hosted('coder-page',<CoderPage key={n.id} data={n.data||''}
+          setData={v=>editUpdate(n.id,{data:String(v)})} node={{id:n.id,title:n.title,ext:n.ext||''}}/>)
+      : <Editor key={n.id} node={n} update={editUpdate}
           createChild={createChild} openPage={openPage}
           lookupNode={lookupNode} openRow={editorOpenRow}
           onUploadFile={uploadFile} uploads={scopedUploads}
           childPages={Object.values(nodes).filter(x=>x.parentId===n.id&&!x.trashed&&!x.archived&&x.kind!=='folder')
             .sort((a,b)=>(a.sort||0)-(b.sort||0))}/>;
 
-  return <div className={cx('app',theme==='dark'&&'dark',`t-${accent}`)}
+  return <div className={cx('app',theme==='dark'&&'dark',`t-${accent}`,readMode&&'read-mode')}
     style={{'--ws-font':fontStack(store.font),'--ws-fs':fontScale(store.fontSize)}}>
-    {/* enabled theme plugins restyle the whole app; the chunk only loads if one exists */}
-    {plugins.some(p=>p.manifest.type==='theme'&&p.enabled)&&
-      <React.Suspense fallback={null}><ThemeStyles plugins={plugins}/></React.Suspense>}
-    <AppLayout layout={layout} devMode={devMode}
-      codeProps={{nodes,currentId,openPage,
-        renderEditor:renderPageEditor,createNamed,addFolder,
-        trashNode,restore,deleteForever,updateNode,wsName:activeWorkspace?.name,
-        plugins,saveState,
-        onTogglePlugin:togglePlugin,onInstallPlugin:installPluginRaw,
-        onUninstallPlugin:uninstallPlugin,
-        setLayout,setModal,dashId:DASH_ID,goHome}}>
     <HomeLayout nodes={nodes} favorites={favorites} currentId={currentId} node={node}
       expanded={expanded} toggleExp={toggleExp} openPage={openPage}
       addChild={addChild} addTop={addTop} addFolder={addFolder} addNamedPage={addNamedPage}
@@ -2776,7 +2355,6 @@ function Workspace(){
       workspaces={workspaces} activeWorkspaceId={activeWorkspaceId} activeWorkspace={activeWorkspace}
       switchWorkspace={switchWorkspace} deleteWorkspace={deleteWorkspace} goHome={goHome}
       setModal={setModal} sidebarOpen={sidebarOpen} setSidebarOpen={setSidebarOpen}
-      layout={layout} setLayout={setLayout} devMode={devMode}
       pageBgUrl={store.pageBgUrl} saveState={saveState}
       scopedUploads={scopedUploads} deleteUpload={deleteUpload} uploadFile={uploadFile}
       downloadPage={downloadPage} updateNode={updateNode} commitRename={commitRename}
@@ -2785,13 +2363,8 @@ function Workspace(){
       clearPendingRename={()=>setPendingRename(null)}
       createFromTemplate={createFromTemplate} renderPageEditor={renderPageEditor}
       projects={store.projects} onAddProject={()=>setModal({type:'add-project'})}
-      onRemoveProject={removeProject}/>
-    </AppLayout>
-
-    {showTutorial&&
-      <TutorialOverlay
-        onComplete={()=>{setCookie('ws_tutorial','1');patch({tutorialCompleted:true});setShowTutorial(false);}}
-        onSkip={()=>{setCookie('ws_tutorial','1');patch({tutorialCompleted:true});setShowTutorial(false);}}/>}
+      onRemoveProject={removeProject} readMode={readMode} setReadMode={setReadMode}
+      onRename={id=>setPendingRename(id)}/>
 
     {peekData&&
       <RowPeek db={peekData.db} row={peekData.row}
@@ -2818,6 +2391,7 @@ function Workspace(){
     {modal&&modal.type==='create-workspace'&&
       <CreateWorkspaceModal keepDemo={activeWorkspace.type==='demo'}
         onLocalNew={connectLocalNew} onLocalExisting={connectLocalExisting}
+        onOpenFile={activeWorkspace.type==='demo'?undefined:async()=>{ await flushCurrent(); await openLocalFile(); }}
         onDriveNew={connectDriveNew} onDriveExisting={()=>connectDriveExisting(null)}
         onClose={()=>setModal(null)}/>}
     {modal&&modal.type==='shortcuts'&&
@@ -2840,22 +2414,7 @@ function Workspace(){
         templateRepo={store.templateRepo||''} setTemplateRepo={v=>patch({templateRepo:v})}
         onImportTemplates={importTemplateFiles}
         onAddRepoTemplate={t=>addTemplatesFromTexts([t])}
-        onRestartTutorial={()=>{setModal(null);setShowTutorial(true);}}
-        plugins={plugins} onTogglePlugin={togglePlugin} onUninstallPlugin={uninstallPlugin}
-        fileHandlers={store.fileHandlers||{}}
-        fileHandlersCode={store.fileHandlersCode||{}}
-        setFileHandler={(ext,val,lay)=>{
-          const key=lay==='code'?'fileHandlersCode':'fileHandlers';
-          const fh={...(store[key]||{})};
-          if(val==='auto') delete fh[ext]; else fh[ext]=val;
-          patch({[key]:fh});
-        }}
-        fileExts={[...new Set(Object.values(nodes)
-          .filter(n=>n&&n.kind==='file'&&!n.trashed&&!n.archived&&n.ext)
-          .map(n=>n.ext))]}
-        onAddPlugin={addPluginFromGithub}
-        onAddPluginFiles={installPluginRaw}
-        devMode={devMode} setDevMode={setDevMode}/>}
+        />}
     {modal&&modal.type==='page-menu'&&node&&
       <PageMenu node={node} nodes={nodes} onClose={()=>setModal(null)} trashNode={trashNode}
         duplicate={duplicate} setModal={setModal} downloadPage={downloadPage}

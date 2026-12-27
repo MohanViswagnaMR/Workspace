@@ -5,6 +5,9 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App.jsx';
 import './styles.css';
+import { applyUserCss } from './services/theme.js';
+
+applyUserCss();   // the user's own stylesheet, if they uploaded one
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>
