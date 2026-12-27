@@ -251,10 +251,11 @@ export async function relinkAndRegisterDirectory(wsId) {
    is what opens: with a Space/ sub-folder it is a workspace, otherwise it is a
    plain ("raw") folder whose own files are the pages. The record remembers
    which, so every later read/write of this id goes the right way. */
-export async function openExistingDirectory(wsId) {
+export async function openExistingDirectory(wsId, dropped) {
   if (!isLocalFSSupported())
     throw new Error('File System Access API is not supported in this browser.');
-  const picked = await window.showDirectoryPicker({ id: 'workspace-ws', mode: 'readwrite', startIn: 'documents' });
+  // `dropped`: a handle from drag & drop — skips the picker
+  const picked = dropped || await window.showDirectoryPicker({ id: 'workspace-ws', mode: 'readwrite', startIn: 'documents' });
   const dirHandle = picked;
   const isWs = await _looksLikeWorkspace(picked);
   await idbPut({ id: wsId, name: dirHandle.name, dirName: dirHandle.name, handle: dirHandle, createdAt: Date.now(), raw: !isWs });
@@ -269,10 +270,10 @@ export async function openExistingDirectory(wsId) {
    the file itself (raw readers/writers below branch on handle.kind), so it
    reopens from the workspace list like anything else. Opening the same file
    again reuses its record instead of listing it twice. */
-export async function openSingleFile(wsId) {
-  if (typeof window.showOpenFilePicker !== 'function')
+export async function openSingleFile(wsId, dropped) {
+  if (!dropped && typeof window.showOpenFilePicker !== 'function')
     throw new Error('Opening files is not supported in this browser.');
-  const [fh] = await window.showOpenFilePicker({ id: 'workspace-file' });
+  const fh = dropped || (await window.showOpenFilePicker({ id: 'workspace-file' }))[0];
   for (const r of await idbGetAll()) {
     if (r.handle?.kind === 'file' && await r.handle.isSameEntry(fh).catch(() => false)) { wsId = r.id; break; }
   }

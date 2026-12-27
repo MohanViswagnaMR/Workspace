@@ -1,6 +1,6 @@
 # Workspace
 
-**Version 3.0.0**
+**Version 4.1.0**
 
 Open any folder or any file on your computer and read or edit it in place.
 Built with **Vite + React 18**. There are no accounts and no backend, and
@@ -10,9 +10,12 @@ nothing is copied or converted: your files stay ordinary files where they are.
 
 ## Highlights
 
-- **Open folder / Open file** — the start screen has two buttons and a list of
-  recent folders and files. Any folder opens as it is; a single file opens on
-  its own.
+- **Open folder / Open file** — the start screen has two buttons and a
+  **Recent** list split into folders and files, with All · Files · Folders
+  tabs. Any folder opens as it is; a single file opens on its own.
+- **Drag & drop to open** — drop any file or folder from your computer
+  anywhere on the window; a full-window "Drop to open" veil shows while you
+  drag.
 - **Every file is listed** — text, code and Markdown are editable in place;
   PDFs, images, audio and video open read-only in the browser's own viewer;
   Word documents open in an editor that saves back to the real `.docx`;
@@ -23,7 +26,8 @@ nothing is copied or converted: your files stay ordinary files where they are.
   once. Renaming a file renames the real file, and a new file never takes a
   name that already exists.
 - **One shell** — file tree on the left, open files as tabs, and the file in
-  the middle. Add more folders to the sidebar, each saving to itself.
+  the middle. Add more folders to the sidebar, each saving to itself. The
+  collapsed sidebar expands over the page while you hover it.
 - **Write / Preview** — one toggle in the top bar. Preview locks every file:
   nothing can be typed, changed or saved, while selecting, copying and links
   still work. Markdown shows its rendered page.
@@ -50,7 +54,8 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:5173 and click **Open folder** or **Open file**.
+Open http://localhost:5173 and click **Open folder** or **Open file** — or
+drag a file or folder from your computer onto the window.
 Local folders and files need Chrome or Edge. In Brave, first enable
 `brave://flags/#file-system-access-api`. Firefox and Safari can only use
 Google Drive.
@@ -63,7 +68,31 @@ Google Drive.
 
 ---
 
+## Good to know
+
+- **Your files are edited in place.** Saving writes straight to the real
+  file; there is no copy and no separate "export".
+- **A single open file is just that file.** The browser grants access to that
+  one file only, so **New** asks where to save the new file (system Save box)
+  and opens it; folders cannot be created until a folder is open.
+- **Removing a file from the sidebar does not delete it.** In a plain folder
+  it is only hidden and comes back when the folder is reopened.
+- **No Trash button.** Since 4.1.0 the Trash page is no longer linked from
+  the sidebar, so a page deleted in a Workspace-made folder cannot be
+  restored from inside the app — its file is still in that folder's `trash/`
+  directory on disk.
+- **Drag & drop needs Chromium** (Chrome, Edge, Brave). Dropping several
+  items opens the first one.
+- **The browser asks for access again** after a restart: pick the entry in
+  Recent ("click to allow access") and confirm.
+
+---
+
 ## How your data is stored on disk
+
+A plain folder or file you open is left exactly as it is. The layout below
+applies only to **Workspace-made folders** (created by the app, or by an
+earlier version) and to the notes pages and databases you create.
 
 Each workspace is a self-describing folder tree. Pages with children become
 folders holding a `master page.md`; leaf pages are single `.md` files. Ordering
@@ -121,7 +150,8 @@ There is **no JSON** anywhere in your data.
   the same workspace on your next visit.
 - For a Local workspace, the folder **handle** is kept in the browser's IndexedDB
   (it can't live in a cookie). Chromium asks you to re-grant access once per
-  session — click **Reconnect** on the homepage.
+  session — pick the entry under **Recent** on the start screen ("click to
+  allow access").
 - For Google Drive, the OAuth token lives in `sessionStorage`; sign in again if
   it has expired.
 
@@ -147,21 +177,23 @@ src/
   pages/
     open.jsx        Start screen: Open folder · Open file · Recent
     start.jsx       The connect / create dialog used inside the app
-    sitepages.jsx   Docs, About & Self-hosting pages (lazy-loaded chunk)
   components/
     Navbar.jsx      Shared site navbar + footer (welcome/start pages)
     FsHelp.jsx      Why files can't be opened here + how to fix it
     SlashMenu.jsx   The "/" command menu
     ContextMenu.jsx Generic right-click menu primitive
     RightClickMenu.jsx  Block right-click menu + format toolbar
-    ui/             Small UI primitives (button, icons, popup, select)
+    ui/             Small UI primitives (button, icons, popup, select,
+                    save pill, brand)
   views/
     smart.jsx       Block editor (smart pages) + databases
     markdown.jsx    Simple raw-markdown page editor
     coderpage.jsx   Code / text file editor
     officepage.jsx  Word editor + Excel/PowerPoint viewer (reads OOXML with
                     no dependencies)
-    fileview.jsx    Read-only viewer for PDFs, images, audio and video
+    fileview.jsx    Read-only viewer for images, audio and video + the
+                    "Not supported" screen
+    pdfview.jsx     PDF viewer (pdf.js)
   services/
     spellcheck.js   Offline spell-check dictionary + suggestions
     theme.js        Accent colors, fonts, Google Fonts loading, custom CSS
@@ -210,6 +242,7 @@ launches in its own standalone window.
 | Storage    | File System Access API · Google Drive API     |
 | Frontmatter| js-yaml                                        |
 | Icons      | lucide-react                                   |
+| PDFs       | pdfjs-dist                                     |
 | Office files| none — OOXML unzipped with `DecompressionStream`, parsed with `DOMParser` |
 
 ---
@@ -225,11 +258,13 @@ client, and ensure the Google Drive API is enabled.
 
 ## Versions
 
-Current release: **3.0.0**. Full release notes live in the [`versions/`](./versions)
+Current release: **4.1.0**. Full release notes live in the [`versions/`](./versions)
 folder.
 
 | Version | Date       | Highlights                                                        |
 |---------|------------|-------------------------------------------------------------------|
+| [4.1.0](./versions/v4.1.0.md) | 2026-12-27 | Drag & drop release — drop any **file or folder** on the window to open it (animated full-window veil); **Recent** split into folders and files with All · Files · Folders tabs; **New** in a single-file workspace asks where to save; collapsed sidebar **expands on hover**; Import and Trash buttons removed from the sidebar footer |
+| [4.0.0](./versions/v4.0.0.md) | 2026-12-27 | Open anything — **any folder or single file** opens in place (nothing copied or converted); file, **PDF** and **Office** views (`.docx` editable); Write / Preview toggle; custom CSS; new start screen; plugins, plugin registry, Code layout and welcome pages **removed** |
 | [3.0.0](./versions/v3.0.0.md) | 2026-07-19 | Plugins & the Code layout — **typed plugin system** (pages, file handlers, CSS **themes**) with per-hash consent, permissions & uninstall; the community **plugin registry** (auto-tested, pinned-SHA index) + in-app **Plugin Store**; VS Code-style **Code layout** (menus, extensions view, trash, real terminal, raw-`.md` switch); guided **create-workspace wizard** (layout/theme/plugins/starter pages); simple `.md` pages, name-first creation, redesigned welcome page, rose default accent, `src/` restructure |
 | [2.4.0](./versions/v2.4.0.md) | 2026-07-11 | Folders, tables & customization — **folders** (bare directories, no master page), **simple tables** (GFM) + **smart tables** (multi-view, rows are pages), per-page **table of contents**, custom templates + **GitHub template repositories**, sectioned Settings with font size & **Google Fonts**, md-mark default icons, icon+title header row, word/paragraph/block counts, sidebar collapse button & icon rail, multi-block turn-into fix |
 | [2.3.0](./versions/v2.3.0.md) | 2026-07-11 | Performance release — typing re-renders only the edited block (memoized editor), O(n) sidebar tree, database views keep state across edits (calendar/board fix), **Google Drive opens ~5–10× faster** (parallel I/O), lighter saves, lazy-loaded Docs/About pages (−30 KB main bundle), deferred spell-check dictionary, text-preview & upload-memory fixes |
