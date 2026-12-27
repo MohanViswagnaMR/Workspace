@@ -435,51 +435,6 @@ export async function readGdriveWorkspaceTree(rootId) {
   return { nodes, favorites, currentId, uploads, info };
 }
 
-/* Read plugins/<name>/* from a Drive workspace. Mirrors readLocalPlugins in
-   localfs.js: each child folder of plugins/ is one plugin, its text files
-   (one level) returned as { name → text }. Returns [] without a plugins/
-   folder. Interpretation happens in plugins.jsx. */
-const PLUGIN_FILE_RE = /\.(json|jsx?|css|md)$/i;
-export async function readDrivePlugins(rootId) {
-  const token = _getToken();
-  if (!token) return [];
-  const pluginFolders = await _findChild(token, 'plugins', rootId, true);
-  if (!pluginFolders.length) return [];
-  const dirs = (await _listChildren(token, pluginFolders[0].id)).filter(c => c.mimeType === FOLDER_MIME);
-  return (await Promise.all(dirs.map(async d => {
-    const files = {};
-    await Promise.all((await _listChildren(token, d.id)).map(async c => {
-      if (c.mimeType === FOLDER_MIME || !PLUGIN_FILE_RE.test(c.name)) return;
-      try { files[c.name] = await _downloadText(token, c.id); } catch (_) {}
-    }));
-    return Object.keys(files).length ? { id: d.name, files } : null;
-  }))).filter(Boolean);
-}
-
-/* Write a plugin's files into plugins/<pluginId>/ (installing from GitHub). */
-export async function writeDrivePlugin(rootId, pluginId, files) {
-  const token = _getToken();
-  if (!token) throw new Error('Not authenticated with Google Drive.');
-  const pf = await _findChild(token, 'plugins', rootId, true);
-  const pid = pf.length ? pf[0].id : await _createFolder(token, 'plugins', rootId);
-  const df = await _findChild(token, pluginId, pid, true);
-  const did = df.length ? df[0].id : await _createFolder(token, pluginId, pid);
-  for (const [name, text] of Object.entries(files)) {
-    const ex = await _findChild(token, name, did, false);
-    await _uploadText(token, did, name, text, ex.length ? ex[0].id : undefined);
-  }
-}
-
-/* Remove a plugin's folder (plugins/<id>/) from a Drive workspace. */
-export async function deleteDrivePlugin(rootId, pluginId) {
-  const token = _getToken();
-  if (!token) throw new Error('Not authenticated with Google Drive.');
-  const pf = await _findChild(token, 'plugins', rootId, true);
-  if (!pf.length) return;
-  const df = await _findChild(token, pluginId, pf[0].id, true);
-  if (df.length) await _deleteFile(token, df[0].id);
-}
-
 /* Read a Drive workspace's stored settings (theme/accent/font/description)
    from its root info.md. Returns {} if there is no info.md yet. */
 export async function readDriveWorkspaceMeta(rootId) {

@@ -46,7 +46,7 @@ const CODE_LANGS = ['plain text','javascript','typescript','python','html','css'
   'bash','sql','java','c++','go','rust','markdown'];
 
 const SHORTCUTS = [
-  ['Quick search / open','Ctrl/⌘ + K'],['New page','Alt + N'],
+  ['Quick search / open','Ctrl/⌘ + K'],['New file','Alt + N'],
   ['Toggle sidebar','Ctrl/⌘ + \\'],['Toggle dark mode','Ctrl/⌘ + Shift + L'],
   ['Open slash menu','/'],['Add a block (block menu)','Ctrl/⌘ + Enter'],
   ['Bold','Ctrl/⌘ + B'],['Italic','Ctrl/⌘ + I'],
@@ -1545,13 +1545,17 @@ function Editor({node,update,createChild,openPage,lookupNode,openRow,childPages=
   useEffect(()=>{
     if(!slash) return;
     const el=slash.el;
+    const RE=/\/([a-z0-9 -]*)$/i;   // "-" too, so "/to-do" keeps filtering
     const read=()=>{
-      const t=el.textContent||'';
-      const m=t.match(/\/([a-z0-9 ]*)$/i);
+      const m=(el.textContent||'').match(RE);
       // the "/" was deleted (backspace) → close the menu
       if(!m){ setSlash(null); setSlashQuery(''); return; }
       setSlashQuery(m[1]);
     };
+    // letters typed before this listener was attached (fast typing right after
+    // "/") would be missed — pick up whatever is already there
+    const m0=(el.textContent||'').match(RE);
+    if(m0&&m0[1]) setSlashQuery(m0[1]);
     el.addEventListener('input',read);
     return ()=>el.removeEventListener('input',read);
   },[slash]);
@@ -1593,6 +1597,7 @@ function Editor({node,update,createChild,openPage,lookupNode,openRow,childPages=
       const file=imgItem.getAsFile(); if(!file) return;
       (async()=>{
         const u=await onUploadFile?.(file);
+        if(!u) return;
         const imgBlk={id:nid(),type:'image',url:u?.url||'',caption:'',
           fileName:u?.name||`paste-${Date.now()}.png`,fileType:u?.type||file.type,
           fileSize:u?.size||file.size,uploadId:u?.id,localName:u?.localName};
@@ -1718,6 +1723,7 @@ function Editor({node,update,createChild,openPage,lookupNode,openRow,childPages=
       </div>}
 
     {slash&&<SlashMenu rect={slash.rect} query={slashQuery}
+      liveQuery={()=>((slash.el.textContent||'').match(/\/([a-z0-9 -]*)$/i)||[,''])[1]}
       onPick={applySlash} onClose={()=>setSlash(null)}/>}
     {coverPick&&<div className="overlay" onClick={()=>setCoverPick(false)}>
       <div className="modal" onClick={e=>e.stopPropagation()}>

@@ -19,7 +19,7 @@ export const ACCENT_COLORS=[
 /* Workspace font choices (applied to page content, saved in info.md).
    Imported Google Fonts are stored as `g:<Family>` values on top of these. */
 export const FONT_OPTIONS=[
-  {id:'default', label:'Default (Sans)', stack:"'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif"},
+  {id:'default', label:'Default (Sans)', stack:"-apple-system,BlinkMacSystemFont,'SF Pro Text','Inter','Segoe UI',Helvetica,Arial,sans-serif"},
   {id:'serif',   label:'Serif',          stack:"Georgia,'Iowan Old Style','Times New Roman',serif"},
   {id:'mono',    label:'Monospace',      stack:"'JetBrains Mono','SFMono-Regular',Menlo,Consolas,monospace"},
 ];
@@ -48,3 +48,63 @@ export const ensureGoogleFont=name=>{
   l.href=`https://fonts.googleapis.com/css2?family=${name.replace(/ /g,'+')}&display=swap`;
   document.head.appendChild(l);
 };
+
+/* =========================================================================
+   Custom CSS — the ONE way to restyle or rearrange the app
+   -------------------------------------------------------------------------
+   One stylesheet, uploaded in Settings → Appearance, kept in this browser
+   and added after the app's own styles so it wins. CSS cannot run code, so
+   there is nothing to review or consent to.
+   Opening the app with ?safe in the address skips it — the way back in if a
+   stylesheet hides the interface.
+   ========================================================================= */
+const CSS_KEY='ws_user_css';
+export const getUserCss=()=>{            // { name, css } | null
+  try{ return JSON.parse(localStorage.getItem(CSS_KEY)||'null'); }catch(_){ return null; }
+};
+export function applyUserCss(){
+  let el=document.getElementById('ws-user-css');
+  const u=getUserCss();
+  if(!u||new URLSearchParams(location.search).has('safe')){ el?.remove(); return; }
+  if(!el){ el=document.createElement('style'); el.id='ws-user-css'; document.head.appendChild(el); }
+  el.textContent=u.css;
+}
+export function setUserCss(u){           // null removes it
+  try{ u?localStorage.setItem(CSS_KEY,JSON.stringify(u)):localStorage.removeItem(CSS_KEY); }
+  catch(_){ throw new Error('That file is too large to keep in this browser.'); }
+  applyUserCss();
+}
+/* A commented starting point: the colour tokens and the regions of the shell. */
+export const STARTER_CSS=`/* Workspace — custom stylesheet
+   Upload this file in Settings → Appearance → Custom CSS.
+   If something goes wrong, open the app with ?safe at the end of the address. */
+
+/* 1. COLOURS — change the tokens and the whole app follows.
+      Keep the !important: it makes your value win over the built-in themes. */
+body, .app {
+  /* --accent: #0a84ff !important;      main colour (buttons, highlights)   */
+  /* --accent-2: #5e5ce6 !important;    second colour of gradients          */
+  /* --bg: #101014 !important;          page background                     */
+  /* --bg-side: #0b0b0e !important;     sidebar background                  */
+  /* --text: #f5f5f7 !important;        main text                           */
+  /* --text-2: #c7c7cc !important;      secondary text                      */
+  /* --border: #2c2c2e !important;      hairlines                           */
+}
+
+/* 2. REGIONS — the parts of the shell you can restyle or move
+   .sidebar    file tree on the left
+   .main       everything right of the sidebar
+   .tabs       open files across the top      (.tab, .tab.on)
+   .topbar     file name, Read / Edit, save state
+   .page-scroll  the open file
+   .op         the start screen               (.op-card, .op-list, .op-row)   */
+
+/* Example: sidebar on the right */
+/* .app { flex-direction: row-reverse; } */
+
+/* Example: tabs at the bottom */
+/* .main > .tabs { order: 99; border-bottom: 0; border-top: 1px solid var(--border); } */
+
+/* Example: hide the tab bar */
+/* .tabs { display: none; } */
+`;

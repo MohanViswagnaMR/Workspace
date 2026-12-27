@@ -93,8 +93,9 @@ function mdToHtml(src) {
   return out.join('\n');
 }
 
-export default function MarkdownEditor({ node, update }) {
-  const [preview, setPreview] = useState(true);
+export default function MarkdownEditor({ node, update, readOnly }) {
+  const [previewOn, setPreview] = useState(true);
+  const preview = previewOn || readOnly;   // reading = the rendered page, no source
   const [guide, setGuide] = useState(null);
   const md = node.md || '';
 
@@ -152,23 +153,23 @@ export default function MarkdownEditor({ node, update }) {
       </div>
     </Popup>}
     <div className="page-wrap">
-      <div className={cx('md-split', preview && 'with-preview')}>
-        <textarea autoFocus ref={edRef}
+      <div className={cx('md-split', preview && !readOnly && 'with-preview')}>
+        {!readOnly && <textarea autoFocus ref={edRef}
           className="md-editor" spellCheck
           placeholder={'Write Markdown…\n\n# Heading\n**bold**, *italic*, `code`, - lists, > quotes — saved to disk exactly as typed.'}
           value={md}
           onChange={e => setMd(e.target.value)}
           onScroll={onScrollSync}
-          onKeyDown={onKeyDown}/>
+          onKeyDown={onKeyDown}/>}
         {preview && <div className="md-preview" ref={pvRef} onScroll={onScrollSync}
           dangerouslySetInnerHTML={{ __html: html }}/>}
       </div>
     </div>
     <div className="page-stats md-stats">
       <span>{stats.words} word{stats.words === 1 ? '' : 's'} · {stats.lines} line{stats.lines === 1 ? '' : 's'} · {stats.chars} character{stats.chars === 1 ? '' : 's'}</span>
-      <button className="stats-toggle" onClick={() => setPreview(v => !v)}>
+      {!readOnly && <button className="stats-toggle" onClick={() => setPreview(v => !v)}>
         {preview ? 'Hide preview' : 'Show preview'}
-      </button>
+      </button>}
     </div>
   </div>;
 }

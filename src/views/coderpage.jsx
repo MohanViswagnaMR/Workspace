@@ -206,9 +206,6 @@ export default function CoderPage({ data, setData, node }) {
   };
 
   return <div className="cdr">
-    <div className="cdr-bar">
-      <b>{node.title}</b>
-    </div>
     <div className="cdr-body">
       <div className="cdr-gutter">
         <div className="cdr-gutter-inner" ref={gutRef}

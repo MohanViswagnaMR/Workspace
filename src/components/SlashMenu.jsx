@@ -46,10 +46,11 @@ const CMDS = [
     ic:<span className={'bg-'+c} style={{padding:'0 5px',borderRadius:4}}>A</span>,kw:c+' highlight background',fmt:'bg-'+c})),
 ];
 
-function SlashMenu({rect,query,onPick,onClose}){
+const matchCmds=q=>CMDS.filter(c=>!q || c.label.toLowerCase().includes(q) || c.kw.includes(q));
+
+function SlashMenu({rect,query,liveQuery,onPick,onClose}){
   const q=(query||'').toLowerCase().trim();
-  const list=useMemo(()=>CMDS.filter(c=>!q ||
-    c.label.toLowerCase().includes(q) || c.kw.includes(q)),[q]);
+  const list=useMemo(()=>matchCmds(q),[q]);
   const [hi,setHi]=useState(0);
   useEffect(()=>setHi(0),[q]);
   const sel=useRef();
@@ -57,7 +58,14 @@ function SlashMenu({rect,query,onPick,onClose}){
     const k=e=>{
       if(e.key==='ArrowDown'){e.preventDefault();setHi(h=>Math.min(h+1,list.length-1));}
       else if(e.key==='ArrowUp'){e.preventDefault();setHi(h=>Math.max(h-1,0));}
-      else if(e.key==='Enter'){ if(list[hi]){e.preventDefault();e.stopPropagation();onPick(list[hi]);} }
+      else if(e.key==='Enter'){
+        // Enter can arrive before the last typed letters have re-filtered the
+        // list — pick from what is actually typed, not from a stale render
+        const live=liveQuery?(liveQuery()||'').toLowerCase().trim():q;
+        const pickFrom=live===q?list:matchCmds(live);
+        const item=live===q?list[hi]:pickFrom[0];
+        if(item){e.preventDefault();e.stopPropagation();onPick(item);}
+      }
       else if(e.key==='Escape'){e.preventDefault();onClose();}
     };
     document.addEventListener('keydown',k,true);
