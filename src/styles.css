@@ -2616,3 +2616,33 @@ body.no-motion *, body.no-motion *::before, body.no-motion *::after{
   transform:rotate(var(--rotate)) scaleX(var(--scale-x));}
 .pdf-page .textLayer .markedContent{display:contents;}
 .pdf-page .textLayer ::selection{background:rgba(0,100,255,.28);}
+
+/* ===== Drop veil — shown while a file from the computer is dragged over the
+   window (workspace.jsx adds .on). Never catches the pointer itself. ===== */
+.drop-veil{position:fixed;inset:0;z-index:10000;pointer-events:none;display:grid;place-items:center;
+  padding:18px;opacity:0;background:color-mix(in srgb,var(--bg) 55%,transparent);
+  -webkit-backdrop-filter:blur(0);backdrop-filter:blur(0);
+  transition:opacity .22s ease,backdrop-filter .3s ease,-webkit-backdrop-filter .3s ease;}
+.drop-veil.on{opacity:1;-webkit-backdrop-filter:blur(22px) saturate(140%);backdrop-filter:blur(22px) saturate(140%);}
+.drop-veil-in{width:100%;height:100%;display:flex;align-items:center;justify-content:center;gap:14px;
+  font:600 28px/1 var(--font-display);color:var(--text,inherit);
+  border:2px dashed var(--accent);border-radius:22px;
+  background:radial-gradient(60% 50% at 0 0,color-mix(in srgb,var(--accent) 16%,transparent),transparent);
+  transform:scale(.97);transition:transform .35s cubic-bezier(.2,.9,.3,1.2);}
+.drop-veil.on .drop-veil-in{transform:scale(1);animation:drop-veil-pulse 1.6s ease-in-out infinite;}
+.drop-veil.on svg{animation:drop-veil-bob 1.1s ease-in-out infinite;}
+@keyframes drop-veil-pulse{50%{border-color:color-mix(in srgb,var(--accent) 45%,transparent);}}
+@keyframes drop-veil-bob{50%{transform:translateY(-5px);}}
+
+/* Start screen — Recent tabs (All · Files · Folders) */
+.op-tabs{display:flex; gap:8px; margin:0 0 14px;}
+.op-pill.on{color:var(--text); border-color:var(--accent); background:color-mix(in srgb,var(--accent) 16%,transparent);}
+.op-list + .op-h2, .op-note + .op-h2{margin-top:22px;}
+.op-h2 + .op-note{margin:0 0 0 6px;}
+
+/* Compact sidebar, hovered: the full sidebar floats OVER the page. It leaves
+   the flex row (absolute, pinned top-to-bottom inside .app's 10px padding) and
+   .app keeps the rail's 60px + gap free, so the page underneath never moves. */
+.app:has(> .sidebar.sb-peek){padding-left:80px;}
+.sidebar.sb-peek{position:absolute; top:10px; bottom:10px; left:10px; z-index:60;
+  background:color-mix(in srgb,var(--bg-side) 92%,transparent);}

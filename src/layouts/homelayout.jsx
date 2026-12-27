@@ -177,6 +177,10 @@ function Sidebar({open,nodes,favorites,currentId,expanded,toggleExp,openPage,add
   onSwitchWorkspace,onCreateWorkspace,onDeleteWorkspace,onReconnectLocal,
   toggleFav,duplicate,exportPage,renameNode,onGoHome,toggleSidebar,addNamedPage,
   layout,setLayout,devMode,projects,onAddProject,onRemoveProject}){
+  // compact rail: hovering it opens the full sidebar OVER the page (no layout
+  // shift); a short delay keeps a pass-through of the mouse from triggering it
+  const [peek,setPeek]=useState(false);
+  const peekT=useRef(null);
   // one O(n) pass instead of an O(n) filter per tree item — the sidebar
   // re-renders on every store change, so this is hot
   const childrenMap=React.useMemo(()=>{
@@ -207,7 +211,9 @@ function Sidebar({open,nodes,favorites,currentId,expanded,toggleExp,openPage,add
       <span className="tree-label">{label}</span>
       {kbd&&<span style={{fontSize:11,color:'var(--text-3)'}}>{kbd}</span>}
     </div>;
-  return <div className={cx('sidebar',!open&&'closed')}>
+  return <div className={cx('sidebar',!open&&!peek&&'closed',!open&&peek&&'sb-peek')}
+    onMouseEnter={()=>{ if(!open) peekT.current=setTimeout(()=>setPeek(true),140); }}
+    onMouseLeave={()=>{ clearTimeout(peekT.current); setPeek(false); }}>
     <div className="ws">
       <div className="ws-btn" onClick={e=>setWsPop(e.currentTarget.getBoundingClientRect())}
         title="Switch to another folder or file">
@@ -286,18 +292,11 @@ function Sidebar({open,nodes,favorites,currentId,expanded,toggleExp,openPage,add
 
     </div>
     <div className="sidebar-foot">
-      <div className="foot-icons">
-        {[['import','Import files',()=>setModal({type:'import'}),false],
-          // nothing can be archived any more — shown only while older archived files exist
-          ...(Object.values(nodes).some(n=>n&&n.archived)
-            ?[['archive','Archive',()=>openPage(ARCHIVE_ID),currentId===ARCHIVE_ID]]:[]),
-          ['trash',activeWs.raw?'Hidden files':'Trash',()=>openPage(TRASH_ID),currentId===TRASH_ID]]
-          .map(([ic,label,fn,active])=>
-            <button key={label} className={cx(active&&'on')} title={label}
-              aria-label={label} onClick={fn}>
-              <Ic n={ic} style={{width:16,height:16}}/>
-            </button>)}
-      </div>
+      {/* Import + Trash buttons removed; Archive shows only while older archived files exist */}
+      {Object.values(nodes).some(n=>n&&n.archived)&&<div className="foot-icons">
+        <button className={cx(currentId===ARCHIVE_ID&&'on')} title="Archive" aria-label="Archive"
+          onClick={()=>openPage(ARCHIVE_ID)}><Ic n="archive" style={{width:16,height:16}}/></button>
+      </div>}
       {navRow('settings','Settings',()=>setModal({type:'settings'}))}
       {navRow('keyboard','Keyboard shortcuts',()=>setModal({type:'shortcuts'}),fmtShortcut('Ctrl/⌘ + /'))}
       <div className="tree-item ws-close" onClick={onGoHome}

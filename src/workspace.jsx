@@ -1518,12 +1518,12 @@ function Workspace(){
     }catch(e){ if(e?.name!=='AbortError') alert('Could not create the workspace: '+(e?.message||e)); }
   };
 
-  const connectLocalExisting=async()=>{
+  const connectLocalExisting=async(dropped)=>{
     const id=nid();
     try{
       // ANY folder opens: a workspace folder as a workspace, anything else
       // as-is (its own files are the pages) — localfs remembers which
-      const rec=await openExistingDirectory(id);
+      const rec=await openExistingDirectory(id,dropped?.kind?dropped:undefined);
       const data=rec.data||await readWorkspaceTree(id);
       await finishConnect(data,{id,name:rec.name,type:'local'});
     }catch(e){ if(e?.name!=='AbortError') alert('Could not open the folder: '+(e?.message||e)); }
@@ -1531,10 +1531,10 @@ function Workspace(){
 
   /* Open ONE file with no folder around it — it mounts as a workspace holding
      just that file, and lands straight on it. */
-  const openLocalFile=async()=>{
+  const openLocalFile=async(dropped)=>{
     const id=nid();
     try{
-      const rec=await openSingleFile(id);
+      const rec=await openSingleFile(id,dropped?.kind?dropped:undefined);
       await finishConnect(rec.data,{id:rec.id,name:rec.name,type:'local'});
     }catch(e){
       if(e?.name==='AbortError') return;   // picker cancelled — nothing was stored
@@ -1542,6 +1542,40 @@ function Workspace(){
       alert('Could not open the file: '+(e?.message||e));
     }
   };
+
+  /* Drag a file (or folder) from the computer onto the window → it opens,
+     exactly like the Open file / Open folder buttons. In-app drags (blocks,
+     tree rows) carry no 'Files' type and pass straight through. */
+  const dropOpen=React.useRef(null);
+  dropOpen.current=async h=>{
+    if(store&&store.active?.type!=='demo') await flushCurrent();
+    await (h.kind==='directory'?connectLocalExisting(h):openLocalFile(h));
+  };
+  React.useEffect(()=>{
+    const ours=e=>e.dataTransfer?.types?.includes('Files')&&!e.target.closest?.('.import-zone');
+    // the full-window "Drop to open" veil (.drop-veil in styles.css)
+    const veil=document.createElement('div');
+    veil.className='drop-veil'; veil.setAttribute('aria-hidden','true');
+    veil.innerHTML='<div class="drop-veil-in"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3M7 8l5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>Drop to open</div>';
+    document.body.appendChild(veil);
+    const show=on=>veil.classList.toggle('on',on);
+    const over=e=>{ if(ours(e)){ e.preventDefault(); e.dataTransfer.dropEffect='copy'; show(true); } else show(false); };
+    const leave=e=>{ if(!e.relatedTarget) show(false); };   // left the window
+    const drop=e=>{
+      show(false);
+      if(!ours(e)) return;
+      e.preventDefault(); e.stopPropagation();
+      const item=[...e.dataTransfer.items].find(i=>i.kind==='file');
+      // must be called synchronously — the items die when the handler returns
+      const p=item?.getAsFileSystemHandle?.();
+      if(!p){ alert('Drag & drop needs a Chromium browser (Chrome, Edge, Brave).'); return; }
+      p.then(h=>h&&dropOpen.current(h)).catch(err=>alert('Could not open it: '+(err?.message||err)));
+    };
+    // window + capture: wins over editors and the read-mode guard
+    const evs=[['dragover',over],['dragleave',leave],['drop',drop]];
+    evs.forEach(([t,f])=>window.addEventListener(t,f,true));
+    return ()=>{ evs.forEach(([t,f])=>window.removeEventListener(t,f,true)); veil.remove(); };
+  },[]);
 
   /* =================== Projects (attach / remove / import) =================== */
   /* Attach a folder to the CURRENT workspace as a new project. It becomes its
@@ -1931,6 +1965,21 @@ function Workspace(){
       return true;
     },
   };
+  /* A file opened on its own has no folder to put a NEW file in — the browser
+     only granted that one file. So "New" asks where to save (system Save box),
+     creates the file there and opens it, like dropping it on the window.
+     Returns true when it took over. Must run inside the click (user gesture). */
+  const newFileElsewhere=(suggestedName='Untitled.md')=>{
+    if(!activeWorkspace.file) return false;
+    if(typeof window.showSaveFilePicker!=='function'){
+      alert('Open a folder to create new files — this browser cannot save a new file next to a single open file.');
+      return true;
+    }
+    window.showSaveFilePicker({id:'workspace-file',suggestedName})
+      .then(h=>dropOpen.current(h))
+      .catch(e=>{ if(e?.name!=='AbortError') alert('Could not create the file: '+(e?.message||e)); });
+    return true;
+  };
   const addNode=(parentId,extra={})=>{
     const id=nid();
     // Which project the new node lands in: an explicit projectId (a top-level
@@ -1949,10 +1998,11 @@ function Workspace(){
   };
   // kind: 'page' (block-based notes — default) or 'md' (plain markdown)
   const kindExtra=kind=>kind==='md'?{kind:'md',md:'',blocks:undefined}:{};
-  const addTop=(kind,projectId)=>{const id=addNode(null,{...kindExtra(kind),...(projectId?{projectId}:{})});openPage(id);};
+  const addTop=(kind,projectId)=>{if(newFileElsewhere()) return;const id=addNode(null,{...kindExtra(kind),...(projectId?{projectId}:{})});openPage(id);};
   const addChild=(parentId,kind)=>{const id=addNode(parentId,kindExtra(kind));setExpanded(e=>({...e,[parentId]:true}));openPage(id);};
   const createChild=(parentId,kind)=>addNode(parentId,kindExtra(kind)); // for subpage blocks (no nav)
   const addFolder=(parentId,projectId)=>{
+    if(activeWorkspace.file){ alert('Open a folder to create folders — only a single file is open.'); return; }
     const name=prompt('Folder name','New folder');
     if(name===null) return;
     addNode(parentId||null,{kind:'folder',title:name.trim()||'New folder',blocks:[],...(projectId?{projectId}:{})});
@@ -2008,6 +2058,7 @@ function Workspace(){
   /* "New page" — the page is created empty, and the topbar immediately asks
      for its NAME (full file name, extension included), which decides the kind. */
   const addNamedPage=(parentId,projectId)=>{
+    if(newFileElsewhere()) return;
     // `unnamed`: nothing is written to a plain folder until it has a name or content
     const id=addNode(parentId||null,{unnamed:true,...(projectId?{projectId}:{})});
     if(parentId) setExpanded(e=>({...e,[parentId]:true}));
@@ -2019,6 +2070,7 @@ function Workspace(){
   /* Non-interactive variant (code-layout terminal / explorer +): the name is
      already known — create and apply the same name-decides-kind logic. */
   const createNamed=(name,parentId)=>{
+    if(newFileElsewhere(name)) return null;
     const id=addNode(parentId||null,{});
     creatingRef.current=id;
     commitRename({id,kind:'page'},name);
